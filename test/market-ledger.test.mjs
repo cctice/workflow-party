@@ -151,6 +151,33 @@ test("归档面：被裁行落 archive/ 且内容一致，ledger-state 记账，
   }
 });
 
+test("归档撞名防覆盖：同毫秒两次收敛各落各档、行一条不丢（三十二轮钉死）", () => {
+  const tmp = tmpRoot();
+  process.env.WFP_LEDGER_MAX = "2";
+  // 冻钟：让每次收敛都落在同一毫秒——撞名场景 100% 确定性复现（修前：同名归档被
+  // rename 静默覆盖，被裁行丢失、守恒破洞，全量并行跑 1/8 概率偶发红）
+  const RealDate = Date;
+  const fixed = new RealDate("2026-05-05T00:00:00.123Z").getTime();
+  globalThis.Date = class extends RealDate {
+    constructor(...a) { super(a.length ? a[0] : fixed); }
+    static now() { return fixed; }
+  };
+  try {
+    for (let i = 1; i <= 5; i += 1) logQuery(tmp, `撞名 q${i}`); // 封顶 2 → 3 次收敛全撞同一毫秒
+    const archived = archiveFiles(tmp, "queries");
+    assert.equal(archived.length, 3, `同毫秒撞名也各落各档不覆盖（实际 ${archived.length} 份）`);
+    assert.deepEqual(archived.flatMap((f) => readLines(tmp, `archive/${f}`).map((r) => r.q)).sort(),
+      ["撞名 q1", "撞名 q2", "撞名 q3"], "被裁 3 行一条不丢");
+    assert.equal(readLines(tmp, "queries.jsonl").length, 2, "账内保最新 2 条");
+    assert.equal(readLines(tmp, "queries.jsonl").length + archived.flatMap((f) => readLines(tmp, `archive/${f}`)).length, 5, "守恒：账内+归档=裁前总数");
+    assert.ok(archived[0] < archived[1] && archived[1] < archived[2], "档名字典序=落档序（后落的档名在后，删最旧/清单面新→旧不翻）");
+  } finally {
+    globalThis.Date = RealDate;
+    delete process.env.WFP_LEDGER_MAX;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("归档有界：超 WFP_LEDGER_ARCHIVE_KEEP 删最旧，不把只增不删搬进 archive/", () => {
   const tmp = tmpRoot();
   process.env.WFP_LEDGER_MAX = "2";

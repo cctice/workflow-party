@@ -299,17 +299,31 @@ const archiveDir = (repoRoot) => path.join(repoRoot, "stats", "archive");
 function archiveTrimmed(repoRoot, file, trimmedRows) {
   const keep = ledgerArchiveKeep();
   if (keep === 0 || trimmedRows.length === 0) return { skipped: true, keep, rows: trimmedRows.length };
-  fs.mkdirSync(archiveDir(repoRoot), { recursive: true });
+  const dir = archiveDir(repoRoot);
+  fs.mkdirSync(dir, { recursive: true });
+  const prefix = file.replace(/\.jsonl$/, "");
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const p = path.join(archiveDir(repoRoot), `${file.replace(/\.jsonl$/, "")}-${stamp}.jsonl`);
+  // 撞名防覆盖（三十二轮根治）：时间戳只有毫秒粒度——同毫秒两次收敛会撞出同名归档，
+  // rename 静默覆盖前一份 = 被裁行丢失，守恒口径（账内+归档=裁前总数）破洞（全量并行
+  // 跑 1/8 概率偶发红的根因）。撞名则在时间戳尾部 Z 之后追加小写递增后缀（a、b、…、
+  // z、aa…）：小写字母码位在 '.' 之后，`<stamp>a.jsonl` 字典序落在 `<stamp>.jsonl`
+  // 之后、下一毫秒归档之前——"文件名字典序=落档时间序"不翻（删最旧/清单面新→旧都
+  // 靠它；>26 次同毫秒收敛才轮到 aa，现实不可能，保底仍是唯一名不丢行）。归档写全程
+  // 持台账锁（单写者），存在性检查无竞态窗口。
+  const rev = (n) => { let s = ""; while (n > 0) { n -= 1; s = String.fromCharCode(97 + (n % 26)) + s; n = Math.floor(n / 26); } return s; };
+  let p = null;
+  for (let i = 0; p === null; i += 1) {
+    const candidate = path.join(dir, `${prefix}-${stamp}${rev(i)}.jsonl`); // rev(0)=""：不撞名零改动
+    if (!fs.existsSync(candidate)) p = candidate;
+  }
   const tmp = `${p}.tmp`;
   fs.writeFileSync(tmp, trimmedRows.map((r) => JSON.stringify(r)).join("\n") + "\n"); // 原子落盘：半份归档不出现
   fs.renameSync(tmp, p);
   // 归档有界：超 keep 份删最旧（文件名时间戳字典序=时间序）
-  const all = fs.readdirSync(archiveDir(repoRoot))
-    .filter((f) => f.startsWith(`${file.replace(/\.jsonl$/, "")}-`) && f.endsWith(".jsonl"))
+  const all = fs.readdirSync(dir)
+    .filter((f) => f.startsWith(`${prefix}-`) && f.endsWith(".jsonl"))
     .sort();
-  for (const old of all.slice(0, Math.max(0, all.length - keep))) fs.rmSync(path.join(archiveDir(repoRoot), old), { force: true });
+  for (const old of all.slice(0, Math.max(0, all.length - keep))) fs.rmSync(path.join(dir, old), { force: true });
   return { path: p, rows: trimmedRows.length, keep };
 }
 
