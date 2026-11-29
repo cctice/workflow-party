@@ -74,6 +74,14 @@ test("漂移门：committed 站点与真源不符 → 红（改市场忘重建�
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+// 三十一轮补：favicon 必须内联 SVG data URI——三十轮 A 线体检抓到唯一资源 404（/favicon.ico）。
+// 外部文件引用（哪怕同目录 favicon.ico）在任意子路径/file:// 托管下都可能 404，内联是唯一零请求形态。
+test("favicon：内联 SVG data URI（零外链，任意子路径托管零 404）", () => {
+  const html = fs.readFileSync(path.join(root, "site", "index.html"), "utf8");
+  assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,/, "favicon 必须是内联 SVG data URI");
+  assert.ok(!/href=["'][^"']*favicon/i.test(html), "不得引用外部 favicon 路径（会产生 404）");
+});
+
 test("CLI 冒烟：build-site --check 真实进程跑通", () => {
   const out = execFileSync(process.execPath, [path.join(root, "scripts", "build-site.mjs"), "--check"], { encoding: "utf8" });
   assert.match(out, /静态站点与市场真源一致/);

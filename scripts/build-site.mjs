@@ -57,6 +57,11 @@ function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+// 三十一轮：内联 SVG data URI favicon——零外部文件依赖，任意子路径/file:// 托管皆不产生
+// /favicon.ico 404（三十轮 A 线体检的唯一资源红）。蓝底白 "w"（workflow），与 accent 同色。
+// xmlns 的协议头按需百分号编码：不引入字面量外链形态，页面零外链断言与 SVG 解码两全。
+const FAVICON = "data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230a84ff'/%3E%3Cpath d='M18 22 25 46 32 30 39 46 46 22' fill='none' stroke='%23fff' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E";
+
 function renderPage(api) {
   const cards = api.plugins.map((p) => `      <article class="card" data-search="${esc((p.name + " " + p.description + " " + p.category).toLowerCase())}" data-category="${p.category}">
         <header><h2>${esc(p.name)}</h2><span class="ver">${esc(p.version)}</span></header>
@@ -75,6 +80,7 @@ function renderPage(api) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>workflow-party · 插件市场</title>
+<link rel="icon" type="image/svg+xml" href="${FAVICON}">
 <meta name="description" content="${esc("cctice 的个人代理工作流插件市场：市场索引、下载台账与验证产物一站浏览。")}">
 <style>
   :root { --ink:#1d1d1f; --sub:#6e6e73; --bg:#f5f5f7; --card:#ffffff; --line:#e5e5ea; --accent:#0a84ff; }
@@ -82,8 +88,10 @@ function renderPage(api) {
     :root { --ink:#f5f5f7; --sub:#a1a1a6; --bg:#000; --card:#1c1c1e; --line:#2c2c2e; --accent:#0a84ff; }
   }
   * { box-sizing: border-box; margin: 0; }
-  body { font: -apple-system, "SF Pro Text", "PingFang SC", system-ui, sans-serif; background: var(--bg); color: var(--ink); }
-  main { max-width: 860px; margin: 0 auto; padding: 48px 24px 72px; }
+  /* 三十一轮：body flex 贴底骨架——短页（桌面首屏内容不足一屏）页脚自然沉到视口底，
+     消除下半页纯空白空壳感；长页 margin-top:auto 归零，间距仍由 main 的 padding-bottom 供。 */
+  body { font: -apple-system, "SF Pro Text", "PingFang SC", system-ui, sans-serif; background: var(--bg); color: var(--ink); min-height: 100vh; display: flex; flex-direction: column; }
+  main { max-width: 860px; width: 100%; margin: 0 auto; padding: 48px 24px 72px; }
   h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; }
   .lede { color: var(--sub); margin: 8px 0 28px; font-size: 15px; }
   .lede a { color: var(--accent); text-decoration: none; }
@@ -101,13 +109,13 @@ function renderPage(api) {
   .tag.muted { background: var(--bg); color: var(--sub); }
   .dl { margin-left: auto; color: var(--sub); font-size: 12.5px; font-variant-numeric: tabular-nums; }
   .empty { color: var(--sub); padding: 40px 0; text-align: center; display: none; }
-  footer.site { color: var(--sub); font-size: 12.5px; margin-top: 40px; }
+  footer.site { color: var(--sub); font-size: 12.5px; max-width: 860px; width: 100%; margin: auto auto 0; padding: 0 24px 40px; }
 </style>
 </head>
 <body>
 <main>
   <h1>workflow-party 插件市场</h1>
-  <p class="lede">${api.plugins.length} 个插件 · 累计下载 ${api.totalDownloads} · 数据快照 ${esc(api.generatedAt)} · API：<a href="api/market.json">api/market.json</a></p>
+  <p class="lede">${api.plugins.length} 个插件 · 累计下载 ${api.totalDownloads} · 数据快照 ${esc(api.generatedAt)} · API: <a href="api/market.json">api/market.json</a></p>
   <div class="controls">
     <input id="q" type="search" placeholder="搜索插件、描述或分类…" aria-label="搜索插件">
     <select id="cat" aria-label="按分类过滤"><option value="">全部分类</option></select>
@@ -116,8 +124,8 @@ function renderPage(api) {
 ${cards}
   </section>
   <p class="empty" id="empty">没有匹配的插件。</p>
-  <footer class="site">由 <code>scripts/build-site.mjs</code> 生成（site-gate 漂移门看守，手改即红）· 指纹与产物对账见 <code>npm run verify:artifacts</code></footer>
 </main>
+<footer class="site">由 <code>scripts/build-site.mjs</code> 生成（site-gate 漂移门看守，手改即红）· 指纹与产物对账见 <code>npm run verify:artifacts</code></footer>
 <script id="market-data" type="application/json">${JSON.stringify({ categories: [...new Set(api.plugins.map((p) => p.category))] }).replace(/</g, "\\u003c")}</script>
 <script>
   const data = JSON.parse(document.getElementById("market-data").textContent);
