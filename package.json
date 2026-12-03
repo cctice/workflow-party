@@ -5,10 +5,14 @@
   "description": "Personal agent workflow marketplace: index and verified release artifacts for kaleidosphere, kfc-plugin, and afk (bundled-in-kaleidosphere).",
   "license": "MIT",
   "type": "commonjs",
+  "bin": {
+    "wfp-mcp": "./mcp/server.mjs"
+  },
   "scripts": {
     "test": "node --test",
     "verify:artifacts": "node scripts/verify-artifacts.mjs",
     "market": "node scripts/market.mjs",
+    "mcp": "node mcp/server.mjs",
     "rebuild:artifacts": "node scripts/rebuild-artifacts.mjs",
     "site": "node scripts/build-site.mjs",
     "site:check": "node scripts/build-site.mjs --check",
