@@ -39,6 +39,17 @@ function runtimeTarball(pluginRoot) {
   };
 }
 
+/** tarball 形态识别：package/package.json 在场 = npm CLI 包；只有 package/plugin.json = 插件归档
+ *  （宿主技能发现用，npm 装不了——公仓 issue #1：对插件归档假装 npm install 只会得到 ENOENT） */
+function tarballForm(tgzPath) {
+  const list = command('tar', ['-tzf', tgzPath]);
+  if (!list.ok) throw new Error(`failed to read tarball ${tgzPath}: ${list.error}`);
+  const entries = list.output.split('\n').map((line) => line.trim()).filter(Boolean);
+  if (entries.some((entry) => entry === 'package/package.json' || entry.endsWith('/package/package.json'))) return 'npm-cli';
+  if (entries.some((entry) => entry === 'package/plugin.json' || entry.endsWith('/package/plugin.json'))) return 'plugin-archive';
+  return 'unknown';
+}
+
 function main() {
   const args = process.argv.slice(2);
   const pluginRoot = path.resolve(option(args, '--plugin-root') || path.join(__dirname, '..', '..', '..'));
@@ -54,6 +65,18 @@ function main() {
       afterVersion: beforeVersion,
       tarball: tarball.path
     };
+  }
+
+  const form = tarballForm(tarball.path);
+  if (form !== 'npm-cli') {
+    throw new Error([
+      `bundled tarball is a plugin archive (host skill discovery), not an npm runtime package: ${tarball.path}`,
+      'npm cannot install it (no package/package.json inside) and the npm registry has no kaleidosphere package.',
+      'Install the ks CLI runtime from the KaleidoSphere source repo instead:',
+      '  git clone https://github.com/cctice/kaleidosphere',
+      '  npm install --global ./kaleidosphere',
+      `Then re-run this checker; ks --version must report ${tarball.version}.`
+    ].join('\n'));
   }
 
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';

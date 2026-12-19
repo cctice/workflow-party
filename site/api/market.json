@@ -2,7 +2,7 @@
   "schema": 1,
   "generatedAt": "2026-10-20",
   "totalDownloads": 0,
-  "tests": 139,
+  "tests": 140,
   "plugins": [
     {
       "name": "afk",

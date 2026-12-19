@@ -26,9 +26,9 @@ description: 确保当前 KaleidoSphere plugin 随附的 ks CLI 与系统全局 
    node <plugin-root>/skills/runtime-helper/scripts/ensure-runtime.js --json
    ```
 
-2. 检查器确认 `resources/` 中唯一的 `kaleidosphere-<version>.tgz`，运行 `ks --version`，仅在版本不一致或命令不可用时执行 `npm install --global <plugin-root>/resources/kaleidosphere-<version>.tgz`，再精确复检。
+2. 检查器确认 `resources/` 中唯一的 `kaleidosphere-<version>.tgz` 并识别其形态：该 tarball 是插件归档（`package/plugin.json` + skills，供宿主技能发现），不是 npm 运行时包，禁止对它执行 `npm install`。检查器运行 `ks --version`：版本一致即 runtime 就绪；不一致或命令不可用时如实失败并给出安装指引（从 KaleidoSphere 源仓安装 CLI：`git clone https://github.com/cctice/kaleidosphere` 后 `npm install --global ./kaleidosphere`），再精确复检。
 3. 只有检查器返回 `ok: true` 且 `afterVersion` 等于 `expectedVersion` 时，才向原专项返回“runtime 已就绪”。
-4. tarball 缺失、npm 安装失败、复检失败或当前 shell 找不到 `ks` 时停止，并如实报告；Windows 先确认 npm global bin 位于 `PATH`。
+4. tarball 缺失、形态异常、复检失败或当前 shell 找不到 `ks` 时停止，并如实报告；Windows 先确认 npm global bin 位于 `PATH`。
 
 ## 边界
 
