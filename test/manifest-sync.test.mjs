@@ -85,15 +85,22 @@ test("README badges stay consistent with manifests and the real test count", () 
   // tests 徽章 == test/*.mjs 顶层 test() 静态计数（新增用例忘刷徽章即红）。
   // sync-badges 真跑门内部复跑时（WFP_SYNC_BADGES=1）让位：sync 自带 pass==declared
   // 双重口径接管对账，防"徽章过期→门红→sync 拒刷"自拦死锁（十三轮）。
+  // （四十三轮）徽章退役态：老板双语摘除静态 tests 徽章=合法态——README 无徽章时转验
+  // 双语锁步同缺（一边摘一边留=红），谁添回徽章即恢复原计数对账口径。
   if (process.env.WFP_SYNC_BADGES === "1") return;
+  const testsBadge = readme.match(/badge\/tests-(\d+)%20passing-/);
+  const testsBadgeCn = fs.readFileSync(path.join(root, "README_CN.md"), "utf8").match(/badge\/tests-(\d+)%20passing-/);
+  if (!testsBadge || !testsBadgeCn) {
+    assert.ok(!testsBadge && !testsBadgeCn,
+      "tests 徽章双语必须同有同无（一边摘一边留=锁步破）");
+    return;
+  }
   const testFiles = fs.readdirSync(path.join(root, "test")).filter((f) => f.endsWith(".test.mjs"));
   let declared = 0;
   for (const file of testFiles) {
     const source = fs.readFileSync(path.join(root, "test", file), "utf8");
     declared += (source.match(/^test\(/gm) || []).length;
   }
-  const testsBadge = readme.match(/badge\/tests-(\d+)%20passing-/);
-  assert.ok(testsBadge, "README has no tests badge");
   assert.equal(Number(testsBadge[1]), declared,
     `README tests badge (${testsBadge[1]}) drifted from declared tests (${declared}) — run npm run sync:badges`);
 });

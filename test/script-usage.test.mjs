@@ -85,9 +85,9 @@ test("行为面：无害调用个个真能跑（真进程实证——verify 全�
   // build-site --check：只读对账，站点与市场真源一致（site-gate 同款口径）
   const site = run("build-site", ["--check"]);
   assert.equal(site.code, 0, `build-site --check 不绿（站点过期？）：${site.err || site.out}`);
-  // sync-badges --check：只读对账、语义正确即过（0=徽章一致；1=漂移且指路
+  // sync-badges --check：只读对账、语义正确即过（0=徽章一致或退役态绿；1=漂移且指路
   // npm run sync:badges——徽章新鲜度归 badge-sync/manifest-sync 门看守，本门
-  // 只证"真能跑不崩"，不重复对账免与徽章刷新互锁成环）
+  // 只证"真能跑不崩"，不重复对账免与徽章刷新互锁成环；四十三轮起真仓=退役态绿）
   const badges = run("sync-badges", ["--check"]);
   assert.ok(
     badges.code === 0 || (badges.code === 1 && /sync:badges/.test(`${badges.out}${badges.err}`)),
