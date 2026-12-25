@@ -306,14 +306,24 @@ function installCodex() {
   const config = readJsonIfExists(configPath, {});
   let migrated = false;
   if (Array.isArray(config.UserPromptSubmit)) {
+    const legacy = config.UserPromptSubmit;
     const entries = codexHookList(config, "UserPromptSubmit");
-    for (const entry of config.UserPromptSubmit) {
-      if (!containsMarker(entries) && containsMarker(entry)) {
+    if (containsMarker(legacy)) {
+      // Migration must be lossless (public issue #5): retiring the legacy
+      // top-level array moves EVERY entry into the official hooks object —
+      // KFC marker entries deduped against already-installed markers,
+      // third-party entries carried over verbatim. Dropping non-marker
+      // entries here silently deleted other tools' hooks (exit 0 / migrated
+      // true) and `hooks off` had nothing to restore.
+      let markerSeen = containsMarker(entries);
+      for (const entry of legacy) {
+        if (containsMarker(entry)) {
+          if (markerSeen) continue;
+          markerSeen = true;
+        }
         entries.push(entry);
         migrated = true;
       }
-    }
-    if (containsMarker(config.UserPromptSubmit)) {
       delete config.UserPromptSubmit;
       migrated = true;
     }
