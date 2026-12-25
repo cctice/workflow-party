@@ -25,10 +25,10 @@ function tmpRoot(seedCounts) {
 }
 
 test("榜单：降序+份额+ bundled 如实带标，零下载点名不灌水", () => {
-  const tmp = tmpRoot({ "kfc-plugin@0.1.1": 7, "kaleidosphere@0.4.2": 3 });
+  const tmp = tmpRoot({ "kfc-plugin@0.1.2": 7, "kaleidosphere@0.4.2": 3 });
   const report = buildReport(loadCatalog(tmp), tmp);
   assert.equal(report.total, 10);
-  assert.equal(report.leaderboard[0].plugin, "kfc-plugin@0.1.1");
+  assert.equal(report.leaderboard[0].plugin, "kfc-plugin@0.1.2");
   assert.equal(report.leaderboard[0].share, 70);
   assert.equal(report.leaderboard.find((r) => r.plugin.startsWith("afk")).bundled, true);
   assert.deepEqual(report.zeroDownload, ["afk@0.1.0"], "bundled 零下载如实点名");
@@ -139,7 +139,7 @@ test("report 面带 trend（buildReport 集成）；空账周不断档全 0", ()
 // ---- 十七轮：报表导出面（--export CSV/JSON 落盘） ----
 
 test("exportReport：CSV=榜单表（RFC4180 转义），JSON=完整报表与 --json 同源同值", () => {
-  const tmp = tmpRoot({ "kfc-plugin@0.1.1": 7, "kaleidosphere@0.4.2": 3 });
+  const tmp = tmpRoot({ "kfc-plugin@0.1.2": 7, "kaleidosphere@0.4.2": 3 });
   const report = buildReport(loadCatalog(tmp), tmp);
   // CSV：榜单表逐行对账（含逗号/引号字段的转义口径由坏字符用例钉死）
   const csv = exportReport(report, path.join(tmp, "report.csv"));
@@ -147,7 +147,7 @@ test("exportReport：CSV=榜单表（RFC4180 转义），JSON=完整报表与 --
   assert.equal(csv.rows, report.leaderboard.length);
   const lines = fs.readFileSync(csv.path, "utf8").trimEnd().split("\n");
   assert.equal(lines[0], "rank,plugin,downloads,share,versions,bundled");
-  assert.equal(lines[1], "1,kfc-plugin@0.1.1,7,70,0.1.1:7,false");
+  assert.equal(lines[1], "1,kfc-plugin@0.1.2,7,70,0.1.2:7,false");
   assert.ok(lines[3].endsWith(",true"), "bundled 列如实带标");
   // CSV 解析回来行数守恒（表头+3 条目）
   assert.equal(lines.length, report.leaderboard.length + 1);

@@ -67,7 +67,7 @@ test("漂移门：committed 站点与真源不符 → 红（改市场忘重建�
   buildSite(tmp, out); // 以临时根为真源先建一份
   // 真源变：bump 下载量后不重建 → check 必须红
   const stats = JSON.parse(fs.readFileSync(path.join(tmp, "stats", "downloads.json"), "utf8"));
-  stats.counts["kfc-plugin@0.1.1"] = 99;
+  stats.counts["kfc-plugin@0.1.2"] = 99;
   fs.writeFileSync(path.join(tmp, "stats", "downloads.json"), JSON.stringify(stats, null, 2) + "\n");
   const { files } = buildSite(tmp, out, { write: false });
   assert.notEqual(fs.readFileSync(path.join(out, "api", "market.json"), "utf8"), files["api/market.json"], "下载量变了站点必须过期");

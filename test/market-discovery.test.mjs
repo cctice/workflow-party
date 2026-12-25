@@ -104,7 +104,7 @@ test("bump 回填：+N 持久化并刷新 updatedAt（临时根，不动真台�
   assert.equal(bumpDownloads(tmp, "kfc-plugin"), 4, "默认 +1");
   assert.equal(bumpDownloads(tmp, "no-such-plugin"), null, "未知名拒绝");
   const persisted = JSON.parse(fs.readFileSync(path.join(tmp, "stats", "downloads.json"), "utf8"));
-  assert.equal(persisted.counts["kfc-plugin@0.1.1"], 4);
+  assert.equal(persisted.counts["kfc-plugin@0.1.2"], 4);
   assert.match(persisted.updatedAt, /^\d{4}-\d{2}-\d{2}$/);
   fs.rmSync(tmp, { recursive: true, force: true });
 });

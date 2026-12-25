@@ -14,17 +14,6 @@
       "rebuiltAt": "2026-10-29"
     },
     {
-      "plugin": "kfc-plugin",
-      "version": "0.1.1",
-      "artifact": "plugins/kfc-plugin/resources/kfc-plugin-0.1.1.tgz",
-      "sha256": "sha256:69d62404e67d9151501910d204e131840ec3cc60973dacaf6b2fdc2da0b63d3a",
-      "source": "./plugins/kfc-plugin",
-      "sourceRepo": "cctice/workflow-party（本仓内源目录）",
-      "builtFrom": "scripts/rebuild-artifacts.mjs 脚本化重建：源 plugin.json 版本 0.1.1 同步构建（staging 载荷 plugin.json+README.md+skills）",
-      "recordedAt": "2026-10-28",
-      "rebuiltAt": "2026-10-29"
-    },
-    {
       "plugin": "afk",
       "version": "0.1.0",
       "form": "bundled",
@@ -35,6 +24,17 @@
       "sourceRepo": "cctice/kaleidosphere",
       "builtFrom": "bundled 形态（无独立 tgz）：指纹=源仓 plugins/afk 目录树指纹（sorted 相对路径+文件 sha256），verify-artifacts 源仓在场即现算复验",
       "recordedAt": "2026-10-29"
+    },
+    {
+      "plugin": "kfc-plugin",
+      "version": "0.1.2",
+      "artifact": "plugins/kfc-plugin/resources/kfc-plugin-0.1.2.tgz",
+      "sha256": "sha256:aadf227c8a5ef600a06e9b8e9b41120275f314821e312dddc5758c47c00a0ded",
+      "source": "./plugins/kfc-plugin",
+      "sourceRepo": "cctice/workflow-party（本仓内源目录）",
+      "builtFrom": "scripts/rebuild-artifacts.mjs 脚本化重建：源 plugin.json 版本 0.1.2 同步构建（staging 载荷 plugin.json+README.md+skills）",
+      "recordedAt": "2026-12-25",
+      "rebuiltAt": "2026-12-25"
     }
   ]
 }

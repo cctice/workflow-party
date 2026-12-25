@@ -54,7 +54,7 @@ test("键覆盖双向：死键红/缺键红，旧版本历史 key 如实列出�
   // 缺键：非 bundled 条目无 key（与测试覆盖门同口径）
   const missing = tmpRoot();
   const stats2 = readJson(missing, "stats/downloads.json");
-  delete stats2.counts["kfc-plugin@0.1.1"];
+  delete stats2.counts["kfc-plugin@0.1.2"];
   writeJson(missing, "stats/downloads.json", stats2);
   const missingResult = doctorMarket(missing);
   assert.equal(missingResult.ok, false);

@@ -32,7 +32,7 @@ test("脱敏：邮箱/绝对路径/长十六进制令牌一律占位", () => {
 test("留档：feedback.jsonl 逐条追加，plugin/kind/时间如实", () => {
   const tmp = tmpRoot();
   const fb = submitFeedback(tmp, "kfc-plugin", "在 someone@x.com 的机器上装不上", { kind: "bug" });
-  assert.equal(fb.record.plugin, "kfc-plugin@0.1.1");
+  assert.equal(fb.record.plugin, "kfc-plugin@0.1.2");
   assert.equal(fb.record.kind, "bug");
   assert.ok(fb.record.text.includes("[email]"), "留档正文必须已脱敏");
   const lines = fs.readFileSync(path.join(tmp, "stats", "feedback.jsonl"), "utf8").trim().split("\n");

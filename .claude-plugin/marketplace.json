@@ -14,14 +14,14 @@
     },
     {
       "name": "kfc-plugin",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "description": "Personal KFC workflow coordinator with local state and worker registry.",
       "author": {
         "name": "cctice"
       },
       "source": "./plugins/kfc-plugin",
       "category": "developer-tools",
-      "integrity": "sha256:69d62404e67d9151501910d204e131840ec3cc60973dacaf6b2fdc2da0b63d3a"
+      "integrity": "sha256:aadf227c8a5ef600a06e9b8e9b41120275f314821e312dddc5758c47c00a0ded"
     },
     {
       "name": "afk",

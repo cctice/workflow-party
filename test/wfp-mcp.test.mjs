@@ -632,7 +632,7 @@ test("MCP strict read-only proof, zero-dependency invariants, and CLI flags (--v
   const cliRoot = createTempMarketCopy("wfp-mcp-cli-root-");
   const cliStatsPath = path.join(cliRoot, "stats", "downloads.json");
   const cliStats = JSON.parse(fs.readFileSync(cliStatsPath, "utf8"));
-  cliStats.counts["kfc-plugin@0.1.1"] = 77;
+  cliStats.counts["kfc-plugin@0.1.2"] = 77;
   fs.writeFileSync(cliStatsPath, JSON.stringify(cliStats, null, 2) + "\n");
   const rootedClient = createNdjsonClient(["--root", cliRoot]);
   try {

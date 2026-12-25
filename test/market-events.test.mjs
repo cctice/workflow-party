@@ -35,7 +35,7 @@ test("record：事件落通道（seq 单调/consumer 如实）并当场归账 +1
   assert.equal(r1.folded, 1);
   const r2 = recordInstall(tmp, "kfc-plugin", { consumer: "ks" });
   assert.equal(r2.event.seq, 2, "seq 单调");
-  assert.equal(readCounts(tmp).counts["kfc-plugin@0.1.1"], 2, "两次安装=两次下载");
+  assert.equal(readCounts(tmp).counts["kfc-plugin@0.1.2"], 2, "两次安装=两次下载");
   const lines = fs.readFileSync(path.join(tmp, "stats", "events.jsonl"), "utf8").trim().split("\n");
   assert.equal(lines.length, 2, "通道里两条事件");
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -58,10 +58,10 @@ test("ingest 幂等：水位之后才折叠，重跑归账 0——回放不多�
 test("非安装事件穿堂而过：ingest 不动账不抬水位于 install 之外", () => {
   const tmp = tmpRoot();
   fs.appendFileSync(path.join(tmp, "stats", "events.jsonl"),
-    JSON.stringify({ seq: 1, type: "impression", plugin: "kfc-plugin", version: "0.1.1" }) + "\n" +
-    JSON.stringify({ seq: 2, type: "install", plugin: "kfc-plugin", version: "0.1.1" }) + "\n");
+    JSON.stringify({ seq: 1, type: "impression", plugin: "kfc-plugin", version: "0.1.2" }) + "\n" +
+    JSON.stringify({ seq: 2, type: "install", plugin: "kfc-plugin", version: "0.1.2" }) + "\n");
   assert.equal(ingestEvents(tmp), 1, "只认 install");
-  assert.equal(readCounts(tmp).counts["kfc-plugin@0.1.1"], 1);
+  assert.equal(readCounts(tmp).counts["kfc-plugin@0.1.2"], 1);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -69,7 +69,7 @@ test("未知名拒绝、版本不跟市场即拒——不替人编造事件", ()
   const tmp = tmpRoot();
   assert.equal(recordInstall(tmp, "no-such-plugin"), null);
   assert.throws(() => recordInstall(tmp, "kfc-plugin", { version: "9.9.9" }), /版本不符/);
-  assert.equal(readCounts(tmp).counts["kfc-plugin@0.1.1"], 0, "拒绝时零写入");
+  assert.equal(readCounts(tmp).counts["kfc-plugin@0.1.2"], 0, "拒绝时零写入");
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -77,7 +77,7 @@ test("事件账与手工 bump 并存：同 key 各自累计，混合如实", () 
   const tmp = tmpRoot();
   recordInstall(tmp, "kfc-plugin", { consumer: "ks" }); // 事件账 +1
   const stats = readCounts(tmp);
-  assert.equal(stats.counts["kfc-plugin@0.1.1"], 1);
+  assert.equal(stats.counts["kfc-plugin@0.1.2"], 1);
   assert.ok(stats.eventLedger, "台账带事件账标记");
   assert.equal(stats.eventLedger.foldedSeq, 1);
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -89,6 +89,6 @@ test("CLI 冒烟：record/ingest 真实进程跑通（WFP_ROOT 临时根，不�
     { encoding: "utf8", env: { ...process.env, WFP_ROOT: tmp } });
   assert.match(run(["record", "kfc-plugin", "--consumer", "ks"]), /seq=1/);
   assert.match(run(["ingest"]), /归账 0 条/);
-  assert.equal(readCounts(tmp).counts["kfc-plugin@0.1.1"], 1);
+  assert.equal(readCounts(tmp).counts["kfc-plugin@0.1.2"], 1);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
