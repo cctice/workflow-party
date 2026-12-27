@@ -2,7 +2,7 @@
   "schema": 1,
   "generatedAt": "2026-10-20",
   "totalDownloads": 0,
-  "tests": 145,
+  "tests": 147,
   "plugins": [
     {
       "name": "afk",
@@ -24,11 +24,11 @@
     },
     {
       "name": "kfc-plugin",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "description": "Personal KFC workflow coordinator with local state and worker registry.",
       "category": "developer-tools",
       "downloads": 0,
-      "integrity": "sha256:aadf227c8a5ef600a06e9b8e9b41120275f314821e312dddc5758c47c00a0ded",
+      "integrity": "sha256:6c248c41ca201c65524387e408ed3a6354c8a9279a12625db42990e844dc2335",
       "bundled": false
     }
   ]
