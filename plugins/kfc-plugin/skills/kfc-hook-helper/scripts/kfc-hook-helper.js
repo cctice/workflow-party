@@ -152,7 +152,12 @@ function nodePath() {
   return process.execPath || "node";
 }
 
+// Codex reads user-level config from $CODEX_HOME/hooks.json, falling back to
+// ~/.codex only when CODEX_HOME is unset (public issue #7: on/check/off used
+// to always target ~/.codex, so a custom CODEX_HOME was silently ignored).
 function codexDir() {
+  const custom = typeof process.env.CODEX_HOME === "string" ? process.env.CODEX_HOME.trim() : "";
+  if (custom) return path.resolve(custom);
   return path.join(os.homedir(), ".codex");
 }
 

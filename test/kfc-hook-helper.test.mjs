@@ -56,7 +56,16 @@ function runHelper(home, args) {
   return spawnSync(process.execPath, [helper, ...args], {
     encoding: "utf8",
     cwd: root,
-    env: { ...process.env, HOME: home },
+    env: { ...process.env, HOME: home, CODEX_HOME: "" },
+  });
+}
+
+// issue #7 场景需要显式控制 CODEX_HOME（其余 env 与 runHelper 同口径）。
+function runHelperWithEnv(home, args, env) {
+  return spawnSync(process.execPath, [helper, ...args], {
+    encoding: "utf8",
+    cwd: root,
+    env: { ...process.env, HOME: home, CODEX_HOME: "", ...env },
   });
 }
 
@@ -292,4 +301,237 @@ test("issue#6-B check 不再把死路径误报 ready：install 重绑后如实�
   assert.deepEqual(afterResult.missing_hooks, [], "重绑后无 missing");
   assert.ok(!JSON.stringify(readConfig(home)).includes("retired-unpack"), "配置内不再有死路径");
   fs.rmSync(home, { recursive: true, force: true });
+});
+
+// ---- issue #7（hcjokem 实际市场制品复现，0.1.2/0.1.3 同源）：helper codexDir
+// 固定 homedir()+.codex，CODEX_HOME 被无视——on/check/off 全落默认路径（自定义
+// 目录 JSON 完全不变、KFC 命令 0 条）；仅设自定义目录时 agentInstalled 误判未装
+// （install skipped reason:agent_not_installed）而 check 仍报 ready。
+// Codex 官方语义：用户级 hook 文件 = $CODEX_HOME/hooks.json，未设置才回退默认。
+// 验收钉死：
+//   A. 设自定义 CODEX_HOME 时 on/check/off 一致用该目录，默认目录文件不受影响；
+//   B. 仅自定义目录也正确识别；没有 KFC 配置不得报 ready（codex 进 missing_hooks）；
+//   C. 未设 CODEX_HOME 默认路径行为不变（防回退）；
+//   D. 与 #6 叠加：自定义目录内死路径 KFC 条目 on 原地重绑、check 死路径如实 stale；
+//   E. 与 #5 叠加：自定义目录内旧版顶层数组无损迁移，默认目录不动。
+// 被测面 = helper 本体 install/check/remove --agent codex（kfc.js hooks on/check/off 的最终委托点）。
+
+const FOUR_EVENTS = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"];
+
+// 双目录 fixture：HOME/.codex 与自定义 CODEX_HOME 各放一份无关 fixture。
+function makeTwoDirs() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue7-"));
+  const custom = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue7-custom-"));
+  const unrelated = {
+    hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "unrelated-inert-fixture" }] }] },
+    otherSetting: true,
+  };
+  fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".codex", "hooks.json"), `${JSON.stringify(unrelated, null, 2)}\n`);
+  fs.writeFileSync(path.join(custom, "hooks.json"), `${JSON.stringify(unrelated, null, 2)}\n`);
+  return { home, custom };
+}
+
+test("issue#7-A 设自定义 CODEX_HOME：on/check/off 一致落该目录，默认目录文件不受影响", () => {
+  const { home, custom } = makeTwoDirs();
+  const customHookPath = path.join(custom, "hooks.json");
+  const defaultBefore = fs.readFileSync(hooksJson(home), "utf8");
+
+  const on = runHelperWithEnv(home, ["install", "--agent", "codex"], { CODEX_HOME: custom });
+  assert.equal(on.status, 0, on.stderr);
+  const onResult = JSON.parse(on.stdout);
+  assert.equal(onResult.result.ok, true, "自定义 CODEX_HOME 目录存在时不得再误判未装（0.1.2 主诉）");
+  assert.equal(onResult.result.hook_path, customHookPath, "on 必须写 $CODEX_HOME/hooks.json");
+  assert.deepEqual(onResult.result.installed_events, FOUR_EVENTS, "四事件装进自定义目录");
+
+  const customConfig = JSON.parse(fs.readFileSync(customHookPath, "utf8"));
+  for (const event of FOUR_EVENTS) {
+    assert.ok(
+      Array.isArray(customConfig.hooks[event]) && customConfig.hooks[event].some((e) => JSON.stringify(e).includes("kfc-hook-helper")),
+      `${event} 必须装进自定义目录`
+    );
+  }
+  assert.ok(
+    JSON.stringify(customConfig.hooks.UserPromptSubmit).includes("unrelated-inert-fixture"),
+    "既有非 KFC 条目保留（fixture 只在 UserPromptSubmit 预置无关条目）"
+  );
+  assert.equal(customConfig.otherSetting, true, "无关键不动");
+  assert.equal(
+    fs.readFileSync(hooksJson(home), "utf8"),
+    defaultBefore,
+    "默认 ~/.codex/hooks.json 必须逐字节不变（0.1.2 全写默认路径）"
+  );
+
+  const check = runHelperWithEnv(home, ["check"], { CODEX_HOME: custom });
+  assert.equal(check.status, 0, check.stderr);
+  const codex = JSON.parse(check.stdout).agents.find((agent) => agent.agent === "codex");
+  assert.equal(codex.installed, true);
+  assert.equal(codex.hook_path, customHookPath, "check 必须报自定义目录");
+  assert.equal(codex.has_kfc_hook, true, "自定义目录装好后 ready");
+  assert.deepEqual(JSON.parse(check.stdout).missing_hooks, [], "自定义目录 ready 后无 missing");
+
+  const off = runHelperWithEnv(home, ["remove", "--agent", "codex"], { CODEX_HOME: custom });
+  assert.equal(off.status, 0, off.stderr);
+  const offResult = JSON.parse(off.stdout);
+  assert.equal(offResult.result.ok, true);
+  assert.equal(offResult.result.hook_path, customHookPath, "off 必须摘自定义目录");
+  assert.equal(offResult.result.removed, true);
+  const afterOff = JSON.parse(fs.readFileSync(customHookPath, "utf8"));
+  assert.equal(markerCount(afterOff), 0, "自定义目录 KFC 全部摘除");
+  assert.ok(
+    afterOff.hooks.UserPromptSubmit.some((entry) => JSON.stringify(entry).includes("unrelated-inert-fixture")),
+    "off 保留自定义目录非 KFC 条目"
+  );
+  assert.equal(afterOff.otherSetting, true);
+  assert.equal(
+    fs.readFileSync(hooksJson(home), "utf8"),
+    defaultBefore,
+    "off 后默认目录仍逐字节不变"
+  );
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(custom, { recursive: true, force: true });
+});
+
+test("issue#7-B 仅自定义目录：无 KFC 配置不报 ready，on 不再误跳过", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue7-b-"));
+  const custom = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue7-b-custom-"));
+  // 只造自定义目录，默认 .codex 不存在（复刻 issue 独立对照场景）。
+  fs.writeFileSync(
+    path.join(custom, "hooks.json"),
+    `${JSON.stringify({
+      hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "unrelated-inert-fixture" }] }] },
+      otherSetting: true,
+    }, null, 2)}\n`
+  );
+
+  const before = runHelperWithEnv(home, ["check"], { CODEX_HOME: custom });
+  assert.equal(before.status, 0, before.stderr);
+  const beforeResult = JSON.parse(before.stdout);
+  const codexBefore = beforeResult.agents.find((agent) => agent.agent === "codex");
+  assert.equal(codexBefore.installed, true, "自定义 CODEX_HOME 存在即视为已安装（不再误判未装）");
+  assert.equal(codexBefore.hook_path, path.join(custom, "hooks.json"));
+  assert.equal(codexBefore.has_kfc_hook, false, "无 KFC 配置不得报 ready（0.1.2 误报点）");
+  assert.ok(
+    beforeResult.missing_hooks.some((agent) => agent.agent === "codex"),
+    "codex 必须进 missing_hooks（驱动 hook_guidance 转 install_available）"
+  );
+
+  const on = runHelperWithEnv(home, ["install", "--agent", "codex"], { CODEX_HOME: custom });
+  assert.equal(on.status, 0, on.stderr);
+  const onResult = JSON.parse(on.stdout);
+  assert.equal(onResult.result.ok, true, "on 不得再 skipped reason:agent_not_installed");
+  assert.equal(onResult.result.skipped, undefined, "0.1.2 在此 skipped:true");
+  assert.equal(onResult.result.hook_path, path.join(custom, "hooks.json"));
+  assert.deepEqual(onResult.result.installed_events, FOUR_EVENTS);
+  assert.ok(!fs.existsSync(hooksJson(home)), "默认路径不得被造出文件");
+
+  const after = runHelperWithEnv(home, ["check"], { CODEX_HOME: custom });
+  const codexAfter = JSON.parse(after.stdout).agents.find((agent) => agent.agent === "codex");
+  assert.equal(codexAfter.has_kfc_hook, true, "装进自定义目录后如实 ready");
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(custom, { recursive: true, force: true });
+});
+
+test("issue#7-C 未设 CODEX_HOME：默认 ~/.codex 路径行为不变（防回退）", () => {
+  const home = makeHome([NON_KFC_ENTRY, KFC_ENTRY]);
+  const on = runHelper(home, ["install", "--agent", "codex"]); // runHelper 显式清空 CODEX_HOME
+  assert.equal(on.status, 0, on.stderr);
+  const onResult = JSON.parse(on.stdout);
+  assert.equal(onResult.result.ok, true);
+  assert.equal(onResult.result.hook_path, hooksJson(home), "未设 CODEX_HOME 必须仍落默认 ~/.codex");
+  assert.equal(onResult.result.migrated, true, "#5 迁移语义在默认路径不回归");
+
+  const check = runHelper(home, ["check"]);
+  const codex = JSON.parse(check.stdout).agents.find((agent) => agent.agent === "codex");
+  assert.equal(codex.hook_path, hooksJson(home), "check 同口径默认路径");
+  assert.equal(codex.has_kfc_hook, true);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+// issue#7+#6 叠加：自定义 CODEX_HOME 内留下旧解包路径的死 KFC 命令。
+test("issue#7-D 自定义目录 × #6 重绑：check 死路径如实 stale，on 原地重绑到当前 helper", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue7-d-"));
+  const custom = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue7-d-custom-"));
+  const retiredHelper = path.join(home, "retired-unpack", "skills", "kfc-hook-helper", "scripts", "kfc-hook-helper.js");
+  const staleCommand = `node "${retiredHelper}" emit --agent codex --event "EVENT"`;
+  fs.writeFileSync(
+    path.join(custom, "hooks.json"),
+    `${JSON.stringify({
+      hooks: Object.fromEntries(FOUR_EVENTS.map((event) => [
+        event,
+        [
+          { hooks: [{ type: "command", command: "unrelated-inert-fixture" }] },
+          { hooks: [{ type: "command", command: staleCommand.replace("EVENT", event) }] },
+        ],
+      ])),
+      otherSetting: true,
+    }, null, 2)}\n`
+  );
+
+  const before = runHelperWithEnv(home, ["check"], { CODEX_HOME: custom });
+  const codexBefore = JSON.parse(before.stdout).agents.find((agent) => agent.agent === "codex");
+  assert.equal(codexBefore.has_kfc_hook, false, "自定义目录内死路径不得报 ready（#6 语义随目录生效）");
+  assert.deepEqual(codexBefore.stale_hook_events, FOUR_EVENTS);
+
+  const on = runHelperWithEnv(home, ["install", "--agent", "codex"], { CODEX_HOME: custom });
+  assert.equal(on.status, 0, on.stderr);
+  const onResult = JSON.parse(on.stdout);
+  assert.deepEqual(onResult.result.rebound_events, FOUR_EVENTS, "四事件原地重绑");
+  assert.deepEqual(onResult.result.installed_events, [], "重绑零新装（不重复）");
+  assert.ok(!JSON.stringify(JSON.parse(fs.readFileSync(path.join(custom, "hooks.json"), "utf8"))).includes("retired-unpack"), "死路径消失");
+
+  const after = runHelperWithEnv(home, ["check"], { CODEX_HOME: custom });
+  const codexAfter = JSON.parse(after.stdout).agents.find((agent) => agent.agent === "codex");
+  assert.equal(codexAfter.has_kfc_hook, true);
+  assert.deepEqual(codexAfter.stale_hook_events, []);
+  assert.deepEqual(JSON.parse(after.stdout).missing_hooks, []);
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(custom, { recursive: true, force: true });
+});
+
+// issue#7+#5 叠加：自定义 CODEX_HOME 内旧版顶层数组无损迁移，默认目录分毫不动。
+test("issue#7-E 自定义目录 × #5 无损迁移：混合数组进自定义目录，默认目录不受影响", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue7-e-"));
+  const custom = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue7-e-custom-"));
+  fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".codex", "hooks.json"), `{"defaultOnly":true}\n`);
+  const originalCustom = `${JSON.stringify({
+    UserPromptSubmit: [NON_KFC_ENTRY, KFC_ENTRY],
+    hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "unrelated-nested-entry" }] }] },
+    otherSetting: true,
+  }, null, 2)}\n`;
+  fs.writeFileSync(path.join(custom, "hooks.json"), originalCustom);
+
+  const on = runHelperWithEnv(home, ["install", "--agent", "codex"], { CODEX_HOME: custom });
+  assert.equal(on.status, 0, on.stderr);
+  const onResult = JSON.parse(on.stdout);
+  assert.equal(onResult.result.ok, true);
+  assert.equal(onResult.result.migrated, true, "#5 无损迁移语义在自定义目录同样生效");
+
+  const customConfig = JSON.parse(fs.readFileSync(path.join(custom, "hooks.json"), "utf8"));
+  assert.equal(customConfig.UserPromptSubmit, undefined, "顶层数组退役");
+  const nested = customConfig.hooks.UserPromptSubmit;
+  assert.ok(nested.some((entry) => JSON.stringify(entry).includes("non-kfc-test-entry")), "非 KFC 条目无损迁入");
+  assert.ok(nested.some((entry) => JSON.stringify(entry).includes("kfc-hook-helper")), "KFC 旧条目迁入");
+  assert.ok(nested.some((entry) => JSON.stringify(entry).includes("unrelated-nested-entry")), "既有嵌套条目不动");
+  assert.equal(customConfig.otherSetting, true);
+  for (const event of FOUR_EVENTS) {
+    assert.ok(
+      Array.isArray(customConfig.hooks[event]) && customConfig.hooks[event].some((e) => JSON.stringify(e).includes("kfc-hook-helper")),
+      `${event} 迁移+安装后齐装`
+    );
+  }
+  assert.equal(fs.readFileSync(path.join(home, ".codex", "hooks.json"), "utf8"), `{"defaultOnly":true}\n`, "默认目录分毫不动");
+
+  const off = runHelperWithEnv(home, ["remove", "--agent", "codex"], { CODEX_HOME: custom });
+  const offResult = JSON.parse(off.stdout);
+  assert.equal(offResult.result.removed, true);
+  const afterOff = JSON.parse(fs.readFileSync(path.join(custom, "hooks.json"), "utf8"));
+  assert.equal(markerCount(afterOff), 0, "off 摘净 KFC");
+  assert.ok(
+    afterOff.hooks.UserPromptSubmit.some((entry) => JSON.stringify(entry).includes("non-kfc-test-entry")),
+    "off 保留迁移进来的非 KFC 条目（#5 对称性随目录生效）"
+  );
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(custom, { recursive: true, force: true });
 });
