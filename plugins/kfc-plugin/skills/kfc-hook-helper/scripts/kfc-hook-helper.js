@@ -196,6 +196,86 @@ function containsMarker(value) {
   return JSON.stringify(value || {}).includes(MARKER) || JSON.stringify(value || {}).includes("kfc-hook-helper.js");
 }
 
+const HELPER_FILE_NAME = "kfc-hook-helper.js";
+
+function unescapeCommandToken(token) {
+  return token.replace(/\\(["\\])/g, "$1");
+}
+
+// Extract helper script paths referenced by a generated hook command of the
+// form `"<node>" "<...>/kfc-hook-helper.js" emit ...`.
+function helperPathsFromCommand(command) {
+  if (typeof command !== "string" || !command.includes(HELPER_FILE_NAME)) return [];
+  const paths = [];
+  const quoted = /"((?:[^"\\]|\\.)*)"/g;
+  let match;
+  while ((match = quoted.exec(command))) {
+    const token = unescapeCommandToken(match[1]);
+    if (token.endsWith(HELPER_FILE_NAME)) paths.push(token);
+  }
+  return paths;
+}
+
+// A KFC hook command is current only when it points at this helper file.
+function hookCommandCurrent(command) {
+  return helperPathsFromCommand(command).includes(scriptPath());
+}
+
+// A KFC hook command is alive only when the helper file it references exists
+// (public issue #6: a stale marker must not read as ready).
+function hookCommandAlive(command) {
+  if (hookCommandCurrent(command)) return true;
+  const paths = helperPathsFromCommand(command);
+  return paths.length > 0 && paths.some((filePath) => fs.existsSync(filePath));
+}
+
+// Collect command strings of KFC-owned hook items (marker-bearing).
+function markedHookCommands(value) {
+  const commands = [];
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      node.forEach(visit);
+      return;
+    }
+    if (typeof node.command === "string" && containsMarker(node)) {
+      commands.push(node.command);
+    }
+    for (const item of Object.values(node)) visit(item);
+  };
+  visit(value);
+  return commands;
+}
+
+// Rebind KFC-owned hook commands left by an older install to the current
+// helper location, in place (public issue #6: an unpack path change must not
+// leave hooks pointing at a retired helper). Idempotent: commands already
+// pointing at this helper stay untouched; third-party entries are never
+// touched because only marker-bearing command items are rewritten.
+function rebindMarkedHookCommands(value, buildCommand) {
+  let rebound = 0;
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      node.forEach(visit);
+      return;
+    }
+    if (typeof node.command === "string" && containsMarker(node) && !hookCommandCurrent(node.command)) {
+      node.command = buildCommand();
+      rebound += 1;
+    }
+    for (const item of Object.values(node)) visit(item);
+  };
+  visit(value);
+  return rebound;
+}
+
+function eventHookStatus(entries) {
+  const markers = Boolean(containsMarker(entries));
+  const alive = markers && markedHookCommands(entries).some((command) => hookCommandAlive(command));
+  return { markers, alive };
+}
+
 function agentInstalled(agent) {
   if (agent === "codex") return fs.existsSync(codexDir());
   if (agent === "claude-code") return fs.existsSync(claudeDir());
@@ -208,9 +288,13 @@ function checkCodex() {
   const config = readJsonIfExists(configPath, null);
   const officialHooks = config && config.hooks;
   const legacyHooks = config && config.UserPromptSubmit;
+  const eventHealth = Object.fromEntries(HOOK_EVENTS.map((eventName) => [
+    eventName,
+    eventHookStatus(officialHooks && officialHooks[eventName]),
+  ]));
   const eventStatus = Object.fromEntries(HOOK_EVENTS.map((eventName) => [
     eventName,
-    Boolean(containsMarker(officialHooks && officialHooks[eventName])),
+    eventHealth[eventName].alive,
   ]));
   return {
     agent: "codex",
@@ -218,8 +302,9 @@ function checkCodex() {
     hook_path: configPath,
     has_kfc_hook: HOOK_EVENTS.every((eventName) => eventStatus[eventName]),
     hook_events: eventStatus,
-    hook_format: Object.values(eventStatus).some(Boolean) ? "codex_hooks_object" : containsMarker(legacyHooks) ? "legacy_top_level_event" : null,
-    needs_migration: Boolean(!eventStatus.UserPromptSubmit && containsMarker(legacyHooks)),
+    stale_hook_events: HOOK_EVENTS.filter((eventName) => eventHealth[eventName].markers && !eventHealth[eventName].alive),
+    hook_format: HOOK_EVENTS.some((eventName) => eventHealth[eventName].markers) ? "codex_hooks_object" : containsMarker(legacyHooks) ? "legacy_top_level_event" : null,
+    needs_migration: Boolean(!eventHealth.UserPromptSubmit.markers && containsMarker(legacyHooks)),
     install_supported: true,
     install_scope: "user",
   };
@@ -228,9 +313,14 @@ function checkCodex() {
 function checkClaude() {
   const configPath = claudeSettingsPath();
   const settings = readJsonIfExists(configPath, null);
+  const hooks = settings && settings.hooks;
+  const eventHealth = Object.fromEntries(HOOK_EVENTS.map((eventName) => [
+    eventName,
+    eventHookStatus(hooks && hooks[eventName]),
+  ]));
   const eventStatus = Object.fromEntries(HOOK_EVENTS.map((eventName) => [
     eventName,
-    Boolean(settings && settings.hooks && containsMarker(settings.hooks[eventName])),
+    eventHealth[eventName].alive,
   ]));
   return {
     agent: "claude-code",
@@ -238,6 +328,7 @@ function checkClaude() {
     hook_path: configPath,
     has_kfc_hook: HOOK_EVENTS.every((eventName) => eventStatus[eventName]),
     hook_events: eventStatus,
+    stale_hook_events: HOOK_EVENTS.filter((eventName) => eventHealth[eventName].markers && !eventHealth[eventName].alive),
     install_supported: true,
     install_scope: "user",
   };
@@ -329,15 +420,23 @@ function installCodex() {
     }
   }
   const installed_events = [];
+  const rebound_events = [];
   for (const eventName of HOOK_EVENTS) {
     const entries = codexHookList(config, eventName);
     if (!containsMarker(entries)) {
       entries.push(codexHookEntry(eventName));
       installed_events.push(eventName);
+      continue;
+    }
+    // Public issue #6: a marker alone does not mean the command still works.
+    // Rebind KFC-owned commands left by an older install (e.g. after the
+    // unpack path changed) to the current helper, in place. Idempotent.
+    if (rebindMarkedHookCommands(entries, () => codexCommand(eventName)) > 0) {
+      rebound_events.push(eventName);
     }
   }
   const backup_path = writeJsonWithBackup(configPath, config);
-  return { ok: true, agent: "codex", hook_path: configPath, backup_path, migrated, installed_events };
+  return { ok: true, agent: "codex", hook_path: configPath, backup_path, migrated, installed_events, rebound_events };
 }
 
 function installClaude() {
@@ -345,6 +444,7 @@ function installClaude() {
   const settingsPath = claudeSettingsPath();
   const settings = readJsonIfExists(settingsPath, {});
   const installed_events = [];
+  const rebound_events = [];
   for (const eventName of HOOK_EVENTS) {
     const entries = ensureHookList(settings, eventName);
     if (!containsMarker(entries)) {
@@ -353,10 +453,15 @@ function installClaude() {
         hooks: [claudeHook(eventName)],
       });
       installed_events.push(eventName);
+      continue;
+    }
+    // Public issue #6: rebind stale marker commands to the current helper, in place. Idempotent.
+    if (rebindMarkedHookCommands(entries, () => claudeHook(eventName).command) > 0) {
+      rebound_events.push(eventName);
     }
   }
   const backup_path = writeJsonWithBackup(settingsPath, settings);
-  return { ok: true, agent: "claude-code", hook_path: settingsPath, backup_path, installed_events };
+  return { ok: true, agent: "claude-code", hook_path: settingsPath, backup_path, installed_events, rebound_events };
 }
 
 function installKiro(workflowRoot) {
