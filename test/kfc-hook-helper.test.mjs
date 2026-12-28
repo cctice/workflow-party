@@ -535,3 +535,402 @@ test("issue#7-E 自定义目录 × #5 无损迁移：混合数组进自定义目
   fs.rmSync(home, { recursive: true, force: true });
   fs.rmSync(custom, { recursive: true, force: true });
 });
+
+// ---- issue #8（hcjokem 实际市场制品复现，0.1.1–0.1.4 同源）：removeMarkedHookItems
+// 按整个 matcher group 过滤 containsMarker——组内混编（KFC 与第三方 handler 同组）
+// 时整组被删，第三方 handler 静默消失（exit 0 / removed:true，仅事前备份可手工找回）。
+// Codex 与 Claude Code 写入路径均可复现。验收钉死：
+//   A. 混编组只摘 KFC handler，非 KFC handler 的内容/顺序/matcher/组级字段原样保留；
+//   B. 纯 KFC 组照常整组移除、不产生空组；重复 off removed:false；
+//   C. 重新 on 只加 KFC、不破坏非 KFC handler，再 off 仍保留（可反复开关）；
+//   D. 与 #5/#7 叠加：legacy 混编数组迁入自定义 CODEX_HOME 后 off 同语义，默认目录不动；
+//   E. claude-code 路径（removeClaude）同语义。
+// 被测面 = helper 本体 install/remove --agent codex|claude-code（kfc.js hooks on/off 的最终委托点）。
+
+const MIXED_GROUP_FIXTURE = (kfcCommand) => ({
+  hooks: {
+    UserPromptSubmit: [
+      { hooks: [{ type: "command", command: "printf inert-separate-fixture" }] },
+      {
+        matcher: "Bash|Edit",
+        hooks: [
+          { type: "command", command: kfcCommand },
+          { type: "command", command: "printf inert-non-kfc-fixture", timeout: 7 },
+        ],
+      },
+    ],
+  },
+  otherSetting: true,
+});
+
+test("issue#8-A codex 混编组 off 只摘 KFC handler：非 KFC 内容/顺序/matcher/组级字段原样保留", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue8-"));
+  fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+  const stale = `node "${path.join(home, "ghost", "kfc-hook-helper.js")}" emit --agent codex --event "UserPromptSubmit"`;
+  fs.writeFileSync(hooksJson(home), `${JSON.stringify(MIXED_GROUP_FIXTURE(stale), null, 2)}\n`);
+  const original = fs.readFileSync(hooksJson(home), "utf8");
+
+  const off = runHelper(home, ["remove", "--agent", "codex"]);
+  assert.equal(off.status, 0, off.stderr);
+  const offResult = JSON.parse(off.stdout);
+  assert.equal(offResult.result.ok, true);
+  assert.equal(offResult.result.removed, true, "摘除 KFC handler 必须如实上报 removed");
+
+  const config = readConfig(home);
+  const events = config.hooks.UserPromptSubmit;
+  assert.equal(events.length, 2, "混编组必须保留（0.1.4 整组误删点），不产生空组");
+  const mixed = events.find((entry) => Array.isArray(entry.hooks) && entry.hooks.length > 0 && entry.matcher === "Bash|Edit");
+  assert.ok(mixed, "混编组在场且 matcher 原样");
+  assert.deepEqual(
+    mixed.hooks,
+    [{ type: "command", command: "printf inert-non-kfc-fixture", timeout: 7 }],
+    "组内只摘 KFC handler，非 KFC handler 内容/顺序/字段逐字节保留"
+  );
+  assert.deepEqual(
+    events.find((entry) => JSON.stringify(entry).includes("inert-separate-fixture")),
+    { hooks: [{ type: "command", command: "printf inert-separate-fixture" }] },
+    "独立非 KFC 组原样保留（issue 对照组）"
+  );
+  assert.equal(markerCount(config), 0, "KFC marker 全部摘净");
+  assert.equal(config.otherSetting, true, "无关键不动");
+  const backup = JSON.parse(fs.readFileSync(path.join(home, ".codex", backupNames(home)[0]), "utf8"));
+  assert.equal(JSON.stringify(backup), JSON.stringify(JSON.parse(original)), "off 备份含完整原始配置");
+
+  const secondOff = runHelper(home, ["remove", "--agent", "codex"]);
+  const secondResult = JSON.parse(secondOff.stdout).result;
+  assert.equal(secondResult.removed, false, "重复 off 幂等（无可再摘）");
+  assert.equal(secondResult.reason, "kfc_hook_missing");
+
+  // 重新 on 只加 KFC、不破坏非 KFC handler；再 off 仍保留（可反复开关）。
+  const on = runHelper(home, ["install", "--agent", "codex"]);
+  assert.equal(on.status, 0, on.stderr);
+  const afterOn = readConfig(home);
+  assert.equal(
+    JSON.stringify(afterOn.hooks.UserPromptSubmit).split("inert-non-kfc-fixture").length - 1,
+    1,
+    "重新 on 不翻倍、不破坏非 KFC handler"
+  );
+  assert.ok(JSON.stringify(afterOn.hooks.UserPromptSubmit).includes("kfc-hook-helper"), "重新 on 补上 KFC hook");
+  assert.equal(JSON.parse(runHelper(home, ["remove", "--agent", "codex"]).stdout).result.removed, true);
+  assert.ok(
+    JSON.stringify(readConfig(home)).includes("inert-non-kfc-fixture"),
+    "再 off 后非 KFC handler 仍在场（可反复开关）"
+  );
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("issue#8-E claude-code 混编组 off 同语义：removeClaude 只摘 KFC handler", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue8-claude-"));
+  fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+  const settingsPath = path.join(home, ".claude", "settings.json");
+  const stale = `node "${path.join(home, "ghost", "kfc-hook-helper.js")}" emit --agent claude-code --event "UserPromptSubmit"`;
+  fs.writeFileSync(settingsPath, `${JSON.stringify(MIXED_GROUP_FIXTURE(stale), null, 2)}\n`);
+
+  const off = runHelper(home, ["remove", "--agent", "claude-code"]);
+  assert.equal(off.status, 0, off.stderr);
+  const offResult = JSON.parse(off.stdout);
+  assert.equal(offResult.result.ok, true);
+  assert.equal(offResult.result.hook_path, settingsPath);
+  assert.equal(offResult.result.removed, true);
+
+  const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+  assert.equal(settings.hooks.UserPromptSubmit.length, 2, "混编组保留（claude 同路径误删点）");
+  const mixed = settings.hooks.UserPromptSubmit.find((entry) => entry.matcher === "Bash|Edit");
+  assert.deepEqual(mixed.hooks, [{ type: "command", command: "printf inert-non-kfc-fixture", timeout: 7 }]);
+  assert.equal(markerCount(settings), 0);
+  assert.equal(settings.otherSetting, true, "无关键不动");
+
+  const on = runHelper(home, ["install", "--agent", "claude-code"]);
+  assert.equal(on.status, 0, on.stderr);
+  const afterOn = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+  assert.equal(
+    JSON.stringify(afterOn.hooks.UserPromptSubmit).split("inert-non-kfc-fixture").length - 1,
+    1,
+    "claude 重新 on 不破坏非 KFC handler"
+  );
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+// issue#8+#5+#7 叠加：legacy 顶层数组里的混编组经无损迁移进自定义 CODEX_HOME，
+// off 必须同样只摘组内 KFC handler。
+test("issue#8-D 混编组 × #5 迁移 × #7 自定义目录：迁移保真、off 只摘 KFC、默认目录不动", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue8-d-"));
+  const custom = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue8-d-custom-"));
+  fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".codex", "hooks.json"), `{"defaultOnly":true}\n`);
+  const stale = `node "${path.join(home, "ghost", "kfc-hook-helper.js")}" emit --agent codex --event "UserPromptSubmit"`;
+  fs.writeFileSync(
+    path.join(custom, "hooks.json"),
+    `${JSON.stringify({
+      UserPromptSubmit: [
+        {
+          matcher: "Bash|Edit",
+          hooks: [
+            { type: "command", command: stale },
+            { type: "command", command: "printf inert-non-kfc-fixture" },
+          ],
+        },
+        NON_KFC_ENTRY,
+      ],
+      otherSetting: true,
+    }, null, 2)}\n`
+  );
+
+  const on = runHelperWithEnv(home, ["install", "--agent", "codex"], { CODEX_HOME: custom });
+  assert.equal(on.status, 0, on.stderr);
+  assert.equal(JSON.parse(on.stdout).result.migrated, true, "#5 无损迁移语义在场");
+
+  const migrated = JSON.parse(fs.readFileSync(path.join(custom, "hooks.json"), "utf8"));
+  const mixed = migrated.hooks.UserPromptSubmit.find((entry) => entry.matcher === "Bash|Edit");
+  assert.ok(mixed.hooks.some((item) => item.command.includes("inert-non-kfc-fixture")), "混编组无损迁入");
+  assert.ok(mixed.hooks.some((item) => item.command.includes(helper)), "组内 KFC handler 重绑到当前 helper");
+
+  const off = runHelperWithEnv(home, ["remove", "--agent", "codex"], { CODEX_HOME: custom });
+  assert.equal(JSON.parse(off.stdout).result.removed, true);
+  const afterOff = JSON.parse(fs.readFileSync(path.join(custom, "hooks.json"), "utf8"));
+  const kept = afterOff.hooks.UserPromptSubmit.find((entry) => entry.matcher === "Bash|Edit");
+  assert.ok(kept, "off 后混编组仍在场");
+  assert.deepEqual(kept.hooks, [{ type: "command", command: "printf inert-non-kfc-fixture" }], "组内只摘 KFC handler");
+  assert.ok(
+    afterOff.hooks.UserPromptSubmit.some((entry) => JSON.stringify(entry).includes("non-kfc-test-entry")),
+    "#5 迁入的独立非 KFC 条目保留"
+  );
+  assert.equal(markerCount(afterOff), 0);
+  assert.equal(fs.readFileSync(path.join(home, ".codex", "hooks.json"), "utf8"), `{"defaultOnly":true}\n`, "默认目录分毫不动");
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(custom, { recursive: true, force: true });
+});
+
+// ---- issue #9（hcjokem 实际市场制品复现）：hook 命令的前置解释器（安装时写入的
+// node 绝对路径，如 node 升级/nvm 切换后）失效后，check 仍 ready、重新 on 不重绑
+// ——liveness 只看 helper 文件存在，未看命令首 token。验收钉死：
+//   A. 解释器失效（helper 在、node 不在）→ check 如实 stale 并定位四事件；
+//      存活可执行文件在场或恢复执行位 → 如实 ready；
+//   B. 重新 on 原地重绑到当前 node+helper，每事件恰一条有效命令，非 KFC 不动，重复 on 幂等；
+//   C. 稳定入口（裸 node）按 PATH 可解析即 alive；PATH 上不存在的裸命令不 alive；
+//      同事件混排死/活命令时任一存活即不 stale；
+//   D. 与 #6/#7 叠加：解释器+helper 双死同样 stale→重绑→ready（自定义目录生效）；
+//   E. claude-code 路径同语义。
+// 被测面 = helper 本体 install/check --agent codex|claude-code（kfc.js hooks on/check 的最终委托点）。
+
+function makeScriptFile(dir, name, mode) {
+  const filePath = path.join(dir, name);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, "#!/bin/sh\nexit 0\n");
+  fs.chmodSync(filePath, mode);
+  return filePath;
+}
+
+function makeHomeWithInterpreter(interpreterPath, dirPrefix) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), dirPrefix));
+  fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+  const commandFor = (event) => `"${interpreterPath}" "${helper}" emit --agent codex --event "${event}"`;
+  fs.writeFileSync(
+    hooksJson(home),
+    `${JSON.stringify({
+      hooks: Object.fromEntries(FOUR_EVENTS.map((event) => [
+        event,
+        [
+          { hooks: [{ type: "command", command: "unrelated-inert-fixture" }] },
+          { hooks: [{ type: "command", command: commandFor(event) }] },
+        ],
+      ])),
+      otherSetting: true,
+    }, null, 2)}\n`
+  );
+  return home;
+}
+
+function codexAgent(checkStdout) {
+  return JSON.parse(checkStdout).agents.find((agent) => agent.agent === "codex");
+}
+
+test("issue#9-A 解释器失效不得报 ready：死 node 路径如实 stale 定位四事件，执行位恢复即转 ready", () => {
+  const liveInterpreter = makeScriptFile(os.tmpdir(), `wfp-issue9-live-${Date.now()}`, 0o755);
+  const home = makeHomeWithInterpreter(liveInterpreter, "wfp-hooks-issue9-");
+
+  const ready = runHelper(home, ["check"]);
+  assert.equal(ready.status, 0, ready.stderr);
+  assert.equal(codexAgent(ready.stdout).has_kfc_hook, true, "helper 在 + 解释器可执行 → ready（正对照）");
+  assert.deepEqual(codexAgent(ready.stdout).stale_hook_events, []);
+
+  fs.chmodSync(liveInterpreter, 0o644);
+  const dead = runHelper(home, ["check"]);
+  const codexDead = codexAgent(dead.stdout);
+  assert.equal(codexDead.has_kfc_hook, false, "解释器失去执行位 → 不得 ready（0.1.4 误报点：只看 helper 文件）");
+  assert.deepEqual(codexDead.hook_events, Object.fromEntries(FOUR_EVENTS.map((event) => [event, false])));
+  assert.deepEqual(codexDead.stale_hook_events, FOUR_EVENTS, "受影响事件必须逐一定位");
+  assert.ok(
+    JSON.parse(dead.stdout).missing_hooks.some((agent) => agent.agent === "codex"),
+    "stale codex 进 missing_hooks（驱动 hook_guidance 转 install_available）"
+  );
+
+  fs.chmodSync(liveInterpreter, 0o755);
+  assert.equal(codexAgent(runHelper(home, ["check"]).stdout).has_kfc_hook, true, "执行位恢复 → 如实转 ready");
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(liveInterpreter, { force: true });
+});
+
+test("issue#9-B 死解释器重新 on 原地重绑：恰一条有效命令、非 KFC 不动、重复 on 幂等", () => {
+  const ghostNode = path.join(os.tmpdir(), `wfp-issue9-ghost-node-${Date.now()}`);
+  const home = makeHomeWithInterpreter(ghostNode, "wfp-hooks-issue9-b-");
+  assert.ok(!fs.existsSync(ghostNode), "fixture 自证：解释器路径不存在（node 升级/nvm 切换后形态）");
+
+  const before = runHelper(home, ["check"]);
+  assert.equal(codexAgent(before.stdout).has_kfc_hook, false, "check 不再误报 ready");
+
+  const on = runHelper(home, ["install", "--agent", "codex"]);
+  assert.equal(on.status, 0, on.stderr);
+  const onResult = JSON.parse(on.stdout).result;
+  assert.deepEqual(onResult.rebound_events, FOUR_EVENTS, "四事件原地重绑并如实上报");
+  assert.deepEqual(onResult.installed_events, [], "重绑零新装（不重复）");
+
+  const config = readConfig(home);
+  assert.ok(!JSON.stringify(config).includes(ghostNode), "死解释器路径从配置中消失");
+  for (const event of FOUR_EVENTS) {
+    const kfcCommands = config.hooks[event]
+      .flatMap((entry) => entry.hooks || [])
+      .filter((item) => JSON.stringify(item).includes("kfc-hook-helper"))
+      .map((item) => item.command);
+    assert.equal(kfcCommands.length, 1, `${event} 恰一条 KFC 命令`);
+    assert.ok(kfcCommands[0].includes(process.execPath), `${event} 命令指向真实存在的解释器`);
+    assert.ok(kfcCommands[0].includes(helper), `${event} 命令指向当前 helper`);
+    assert.ok(
+      JSON.stringify(config.hooks[event]).includes("unrelated-inert-fixture"),
+      `${event} 的非 KFC 条目保留`
+    );
+  }
+  assert.equal(config.otherSetting, true, "无关键不动");
+
+  const check = runHelper(home, ["check"]);
+  const codex = codexAgent(check.stdout);
+  assert.equal(codex.has_kfc_hook, true, "重绑后如实 ready");
+  assert.deepEqual(codex.stale_hook_events, []);
+  assert.deepEqual(JSON.parse(check.stdout).missing_hooks, []);
+
+  const second = runHelper(home, ["install", "--agent", "codex"]);
+  const secondResult = JSON.parse(second.stdout).result;
+  assert.deepEqual(secondResult.rebound_events, [], "重复 on 零重绑（幂等，同路径/活解释器不动）");
+  assert.deepEqual(secondResult.installed_events, []);
+  assert.deepEqual(readConfig(home), config, "重复 on 后配置语义不变");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("issue#9-C 稳定入口与混排健康度：裸 node 按 PATH 解析即 alive，PATH 缺失命令 stale，任一存活即不 stale", () => {
+  // 裸 node（稳定入口）+ 真实 helper → alive。
+  const bareHome = makeHomeWithInterpreter("node", "wfp-hooks-issue9-c1-");
+  assert.equal(codexAgent(runHelper(bareHome, ["check"]).stdout).has_kfc_hook, true, "裸 node 经 PATH 可解析 → ready");
+  fs.rmSync(bareHome, { recursive: true, force: true });
+
+  // PATH 上不存在的裸命令 → 不 alive。
+  const missingHome = makeHomeWithInterpreter("definitely-missing-interpreter-xyz", "wfp-hooks-issue9-c2-");
+  const missingAgent = codexAgent(runHelper(missingHome, ["check"]).stdout);
+  assert.equal(missingAgent.has_kfc_hook, false, "稳定入口目标不存在 → 不 ready");
+  assert.deepEqual(missingAgent.stale_hook_events, FOUR_EVENTS);
+  fs.rmSync(missingHome, { recursive: true, force: true });
+
+  // 同事件混排：死解释器命令 + 活命令共存时任一存活即不 stale；on 时死命令仍被重绑。
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue9-c3-"));
+  fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+  fs.writeFileSync(
+    hooksJson(home),
+    `${JSON.stringify({
+      hooks: {
+        UserPromptSubmit: [
+          { hooks: [{ type: "command", command: `"${path.join(home, "ghost-node")}" "${helper}" emit --agent codex --event "UserPromptSubmit"` }] },
+          { hooks: [{ type: "command", command: `"${process.execPath}" "${helper}" emit --agent codex --event "UserPromptSubmit"` }] },
+        ],
+      },
+      otherSetting: true,
+    }, null, 2)}\n`
+  );
+  const agent = codexAgent(runHelper(home, ["check"]).stdout);
+  assert.equal(agent.hook_events.UserPromptSubmit, true, "任一命令存活即不 stale（事件级）");
+  assert.deepEqual(agent.stale_hook_events, [], "混排事件不得整体标 stale");
+
+  const on = runHelper(home, ["install", "--agent", "codex"]);
+  const rebound = JSON.parse(on.stdout).result.rebound_events;
+  assert.deepEqual(rebound, ["UserPromptSubmit"], "死命令被重绑，活命令不动");
+  const config = readConfig(home);
+  assert.ok(!JSON.stringify(config).includes("ghost-node"), "重绑后死路径消失");
+  const commands = config.hooks.UserPromptSubmit.flatMap((entry) => entry.hooks).map((item) => item.command);
+  assert.equal(commands.length, 2, "重绑不新增不重复（仍是两条，各指当前解释器）");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("issue#9-D 死解释器 × #6 死 helper × #7 自定义目录：双死如实 stale、on 重绑、ready", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue9-d-"));
+  const custom = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue9-d-custom-"));
+  fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".codex", "hooks.json"), `{"defaultOnly":true}\n`);
+  const ghostNode = path.join(home, "retired-node", "node");
+  const retiredHelper = path.join(home, "retired-unpack", "kfc-hook-helper.js");
+  fs.writeFileSync(
+    path.join(custom, "hooks.json"),
+    `${JSON.stringify({
+      hooks: Object.fromEntries(FOUR_EVENTS.map((event) => [
+        event,
+        [
+          { hooks: [{ type: "command", command: "unrelated-inert-fixture" }] },
+          { hooks: [{ type: "command", command: `"${ghostNode}" "${retiredHelper}" emit --agent codex --event "${event}"` }] },
+        ],
+      ])),
+      otherSetting: true,
+    }, null, 2)}\n`
+  );
+
+  const before = runHelperWithEnv(home, ["check"], { CODEX_HOME: custom });
+  const codexBefore = JSON.parse(before.stdout).agents.find((agent) => agent.agent === "codex");
+  assert.equal(codexBefore.has_kfc_hook, false, "解释器+helper 双死不得 ready");
+  assert.deepEqual(codexBefore.stale_hook_events, FOUR_EVENTS);
+
+  const on = runHelperWithEnv(home, ["install", "--agent", "codex"], { CODEX_HOME: custom });
+  const onResult = JSON.parse(on.stdout).result;
+  assert.deepEqual(onResult.rebound_events, FOUR_EVENTS, "双死场景同样原地重绑");
+  assert.deepEqual(onResult.installed_events, []);
+  const customConfig = JSON.parse(fs.readFileSync(path.join(custom, "hooks.json"), "utf8"));
+  assert.ok(!JSON.stringify(customConfig).includes("retired-node"), "死解释器消失");
+  assert.ok(!JSON.stringify(customConfig).includes("retired-unpack"), "死 helper 消失");
+
+  const after = runHelperWithEnv(home, ["check"], { CODEX_HOME: custom });
+  const codexAfter = JSON.parse(after.stdout).agents.find((agent) => agent.agent === "codex");
+  assert.equal(codexAfter.has_kfc_hook, true);
+  assert.deepEqual(JSON.parse(after.stdout).missing_hooks, []);
+  assert.equal(fs.readFileSync(path.join(home, ".codex", "hooks.json"), "utf8"), `{"defaultOnly":true}\n`, "默认目录分毫不动");
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(custom, { recursive: true, force: true });
+});
+
+test("issue#9-E claude-code 死解释器：check stale、on 重绑到当前解释器（同语义）", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-hooks-issue9-e-"));
+  fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+  const settingsPath = path.join(home, ".claude", "settings.json");
+  const ghostNode = path.join(home, "retired-node", "node");
+  fs.writeFileSync(
+    settingsPath,
+    `${JSON.stringify({
+      hooks: Object.fromEntries(FOUR_EVENTS.map((event) => [
+        event,
+        [{ hooks: [{ type: "command", command: `"${ghostNode}" "${helper}" emit --agent claude-code --event "${event}"` }] }],
+      ])),
+      otherSetting: true,
+    }, null, 2)}\n`
+  );
+
+  const before = runHelper(home, ["check"]);
+  const claudeBefore = JSON.parse(before.stdout).agents.find((agent) => agent.agent === "claude-code");
+  assert.equal(claudeBefore.has_kfc_hook, false, "claude 同路径不得误报 ready");
+  assert.deepEqual(claudeBefore.stale_hook_events, FOUR_EVENTS);
+
+  const on = runHelper(home, ["install", "--agent", "claude-code"]);
+  assert.deepEqual(JSON.parse(on.stdout).result.rebound_events, FOUR_EVENTS);
+  const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+  assert.ok(!JSON.stringify(settings).includes("retired-node"), "死解释器消失");
+  assert.equal(settings.otherSetting, true);
+
+  const after = runHelper(home, ["check"]);
+  const claudeAfter = JSON.parse(after.stdout).agents.find((agent) => agent.agent === "claude-code");
+  assert.equal(claudeAfter.has_kfc_hook, true, "重绑后 ready");
+  assert.deepEqual(claudeAfter.stale_hook_events, []);
+  fs.rmSync(home, { recursive: true, force: true });
+});

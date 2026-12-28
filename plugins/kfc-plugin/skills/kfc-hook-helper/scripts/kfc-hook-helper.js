@@ -204,7 +204,7 @@ function containsMarker(value) {
 const HELPER_FILE_NAME = "kfc-hook-helper.js";
 
 function unescapeCommandToken(token) {
-  return token.replace(/\\(["\\])/g, "$1");
+  return token.replace(/\\(["\\$`])/g, "$1");
 }
 
 // Extract helper script paths referenced by a generated hook command of the
@@ -226,12 +226,49 @@ function hookCommandCurrent(command) {
   return helperPathsFromCommand(command).includes(scriptPath());
 }
 
+// Public issue #9: a hook command can reference a helper file that still
+// exists while the interpreter written at install time (the leading token,
+// usually an absolute Node path) no longer does — e.g. after a node upgrade
+// or an nvm/fnm switch. Liveness therefore has to cover the interpreter too:
+// an absolute first token must exist and be executable; a stable bare
+// entrypoint (like `node`) must resolve to an existing executable on PATH.
+function firstCommandToken(command) {
+  if (typeof command !== "string") return null;
+  const trimmed = command.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('"')) {
+    const match = /^"((?:[^"\\]|\\.)*)"/.exec(trimmed);
+    return match ? unescapeCommandToken(match[1]) : null;
+  }
+  return trimmed.split(/\s+/)[0];
+}
+
+function executableFileAlive(filePath) {
+  try {
+    if (!fs.statSync(filePath).isFile()) return false;
+    fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function commandInterpreterAlive(command) {
+  const token = firstCommandToken(command);
+  if (!token) return false;
+  if (token.includes("/")) return executableFileAlive(token);
+  const pathDirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  return pathDirs.some((dir) => executableFileAlive(path.join(dir, token)));
+}
+
 // A KFC hook command is alive only when the helper file it references exists
-// (public issue #6: a stale marker must not read as ready).
+// (public issue #6: a stale marker must not read as ready) AND the
+// interpreter that will run it still resolves to an existing executable
+// (public issue #9: a retired Node path must not read as ready either).
 function hookCommandAlive(command) {
-  if (hookCommandCurrent(command)) return true;
   const paths = helperPathsFromCommand(command);
-  return paths.length > 0 && paths.some((filePath) => fs.existsSync(filePath));
+  if (paths.length === 0 || !paths.some((filePath) => fs.existsSync(filePath))) return false;
+  return commandInterpreterAlive(command);
 }
 
 // Collect command strings of KFC-owned hook items (marker-bearing).
@@ -254,9 +291,11 @@ function markedHookCommands(value) {
 
 // Rebind KFC-owned hook commands left by an older install to the current
 // helper location, in place (public issue #6: an unpack path change must not
-// leave hooks pointing at a retired helper). Idempotent: commands already
-// pointing at this helper stay untouched; third-party entries are never
-// touched because only marker-bearing command items are rewritten.
+// leave hooks pointing at a retired helper). Public issue #9: a command can
+// point at this helper yet carry a dead interpreter — that counts as stale
+// too and must rebind. Idempotent: current commands with a live interpreter
+// stay untouched; third-party entries are never touched because only
+// marker-bearing command items are rewritten.
 function rebindMarkedHookCommands(value, buildCommand) {
   let rebound = 0;
   const visit = (node) => {
@@ -265,7 +304,11 @@ function rebindMarkedHookCommands(value, buildCommand) {
       node.forEach(visit);
       return;
     }
-    if (typeof node.command === "string" && containsMarker(node) && !hookCommandCurrent(node.command)) {
+    if (
+      typeof node.command === "string"
+      && containsMarker(node)
+      && (!hookCommandCurrent(node.command) || !hookCommandAlive(node.command))
+    ) {
       node.command = buildCommand();
       rebound += 1;
     }
@@ -536,15 +579,46 @@ function install(args) {
   return { ok: true, workflow_root: path.resolve(workflowRoot), result: installers[agent]() };
 }
 
+// Public issue #8: `hooks off` used to drop an entire matcher group once any
+// handler inside it carried the KFC marker, silently deleting same-group
+// third-party handlers (exit 0 / removed:true; only the pre-off backup held
+// the lost entries). Strip ONLY marker-bearing handler entries; keep non-KFC
+// handlers with their content, order, matcher, and other group fields
+// verbatim; drop the group only when nothing non-KFC remains (no empty
+// groups, no duplicates). Symmetric with the #5 lossless migration: what
+// migration carries in, removal strips precisely, nothing wider.
+function stripMarkedHookItem(item) {
+  if (item && typeof item === "object" && Array.isArray(item.hooks)) {
+    const hooks = [];
+    let dropped = false;
+    for (const handler of item.hooks) {
+      const result = stripMarkedHookItem(handler);
+      if (result.next !== null) hooks.push(result.next);
+      dropped = dropped || result.removed;
+    }
+    if (hooks.length === 0 && (dropped || containsMarker(item))) {
+      // Pure KFC group (or marker-bearing shell with no handlers left):
+      // remove the whole group instead of leaving an empty shell behind.
+      return { next: null, removed: true };
+    }
+    if (!dropped) return { next: item, removed: false };
+    return { next: { ...item, hooks }, removed: true };
+  }
+  return containsMarker(item) ? { next: null, removed: true } : { next: item, removed: false };
+}
+
 function removeMarkedHookItems(items) {
   if (!Array.isArray(items)) {
     return { next: [], removed: false };
   }
-  const next = items.filter((item) => !containsMarker(item));
-  return {
-    next,
-    removed: next.length !== items.length,
-  };
+  const next = [];
+  let removed = false;
+  for (const item of items) {
+    const result = stripMarkedHookItem(item);
+    if (result.next !== null) next.push(result.next);
+    removed = removed || result.removed;
+  }
+  return { next, removed };
 }
 
 function removeCodex() {
