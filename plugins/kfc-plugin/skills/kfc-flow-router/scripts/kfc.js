@@ -259,6 +259,8 @@ function stateStability(workflowRoot) {
 
 function workflowSummaryForDoctor(state) {
   const session = activeStepSession(state);
+  const pendingQualityGates = pendingQualityGateSteps(state);
+  const incompleteQualityGates = incompleteQualityGateSteps(state, new Set(pendingQualityGates));
   return {
     workflow_id: state.workflow_id,
     title: state.title,
@@ -273,7 +275,10 @@ function workflowSummaryForDoctor(state) {
       selected_skill: session.selected_skill || session.skill || session.selected_worker,
       status: session.status,
     } : null,
-    pending_closeout: Boolean(state.quality_gate_tracking && state.quality_gate_tracking.dev_work_changed),
+    pending_closeout: pendingQualityGates.length > 0,
+    pending_quality_gates: pendingQualityGates,
+    incomplete_quality_gates: incompleteQualityGates,
+    quality_gate_recovery_available: incompleteQualityGates.length > 0,
   };
 }
 
@@ -1119,12 +1124,38 @@ function isAtOrAfterIso(value, sinceIso) {
   return valueTime >= sinceTime;
 }
 
-function completedStepIdsForStage(state, stageId, sinceIso = null) {
+// issue #10（hcjokem 市场制品 0.1.5 实证）：complete 对不存在/不可读产物照常推进，
+// 五项质量门被 poison 成 completed 且 pending 清零。质量门完成资格从「有 completed
+// 记录」收紧为「有 completed 记录且产物在场可读」；显式用户决策（manual-pass/
+// skip-gate，recorded_at 追溯）与历史无校验字段的旧记录不受影响。
+function qualityGateCompletionVerified(output) {
+  if (output.output_exists_after_complete === false) return false;
+  if (output.output_readable_after_complete === false) return false;
+  return true;
+}
+
+function completedQualityGateStepIds(state, sinceIso = null) {
   return (state.outputs || [])
-    .filter((output) => output.stage === stageId)
+    .filter((output) => output.stage === qualityGateStage && qualityGateStepIds.includes(output.step_id))
     .filter((output) => isAtOrAfterIso(output.completed_at, sinceIso))
+    .filter((output) => qualityGateCompletionVerified(output))
     .map((output) => output.step_id)
     .filter(Boolean);
+}
+
+function unverifiedQualityGateStepIds(state, sinceIso = null) {
+  const unverified = new Set();
+  for (const output of state.outputs || []) {
+    if (output.stage !== qualityGateStage || !qualityGateStepIds.includes(output.step_id)) continue;
+    if (!isAtOrAfterIso(output.completed_at, sinceIso)) continue;
+    if (output.step_id && !qualityGateCompletionVerified(output)) unverified.add(output.step_id);
+  }
+  return unverified;
+}
+
+function incompleteQualityGateSteps(state, pendingSet) {
+  const unverified = unverifiedQualityGateStepIds(state, null);
+  return qualityGateStepIds.filter((stepId) => unverified.has(stepId) && pendingSet.has(stepId));
 }
 
 function currentQualityGateUserDecisions(state) {
@@ -1144,14 +1175,27 @@ function currentQualityGateUserDecisions(state) {
 }
 
 function pendingQualityGateSteps(state) {
-  const tracking = state && state.quality_gate_tracking;
-  if (!tracking || !tracking.dev_work_changed) return [];
-  const completed = new Set(completedStepIdsForStage(state, qualityGateStage, tracking.last_code_change_at));
+  const tracking = (state && state.quality_gate_tracking) || {};
+  const lastCodeChangeAt = tracking.last_code_change_at || null;
+  const completed = new Set(completedQualityGateStepIds(state, lastCodeChangeAt));
   const decided = new Set(currentQualityGateUserDecisions(state).map((decision) => decision.step_id));
-  const pending = Array.isArray(tracking.pending_quality_gates)
-    ? tracking.pending_quality_gates
-    : qualityGateStepIds;
-  return pending.filter((stepId) => qualityGateStepIds.includes(stepId) && !completed.has(stepId) && !decided.has(stepId));
+  const notDone = qualityGateStepIds.filter((stepId) => !completed.has(stepId) && !decided.has(stepId));
+  const pendingIds = new Set(notDone);
+  if (tracking.dev_work_changed) {
+    const trackedPending = Array.isArray(tracking.pending_quality_gates)
+      ? tracking.pending_quality_gates
+      : qualityGateStepIds;
+    for (const stepId of trackedPending) {
+      if (qualityGateStepIds.includes(stepId) && !completed.has(stepId) && !decided.has(stepId)) {
+        pendingIds.add(stepId);
+      }
+    }
+    return qualityGateStepIds.filter((stepId) => pendingIds.has(stepId));
+  }
+  // dev_work_changed:false 的健康态不该凭空开单；但 0.1.5 中毒态（不存在产物的完成
+  // 记录占位 completed、pending 被清零）必须把坏记录降级回流 pending（issue #10）。
+  const unverified = unverifiedQualityGateStepIds(state, lastCodeChangeAt);
+  return qualityGateStepIds.filter((stepId) => unverified.has(stepId) && pendingIds.has(stepId));
 }
 
 function normalizeQualityGateTracking(state) {
@@ -1170,6 +1214,7 @@ function normalizeQualityGateTracking(state) {
     quality_gate_stage: qualityGateStage,
     pending_quality_gates: pending,
     completed_quality_gates: qualityGateStepIds.filter((stepId) => !pending.includes(stepId)),
+    incomplete_quality_gates: incompleteQualityGateSteps(state, new Set(pending)),
     user_decision_quality_gates: currentQualityGateUserDecisions(state),
     updated_at: nowIso(),
   };
@@ -1867,6 +1912,37 @@ function commandComplete(args) {
   }
   output.output_readable_after_complete = inspectedOutput.readable;
   output.output_preview_after_complete = inspectedOutput.preview || null;
+  // issue #10 硬校验：产物必须真实在场且可读（文件，非目录）。不满足则不写状态、
+  // 不结束 session、不推进阶段——0.1.5 曾无条件推进并把五项质量门 poison 成 completed。
+  if (inspectedOutput.exists !== true || inspectedOutput.is_directory === true || inspectedOutput.readable !== true) {
+    process.exitCode = 1;
+    return {
+      ok: false,
+      error: "output_not_ready",
+      message: "complete rejected: the recorded output must exist as a readable file; workflow state unchanged",
+      ...workflowRootInfo(workflowRoot),
+      workflow_id: state.workflow_id,
+      stage: output.stage,
+      step_id: output.step_id,
+      output_path: output.output_path,
+      output_problems: [
+        inspectedOutput.exists !== true
+          ? { path: output.output_path, reason: "missing", detail: "output does not exist on disk" }
+          : inspectedOutput.is_directory === true
+            ? { path: output.output_path, reason: "directory", detail: "output is a directory, not a readable file" }
+            : { path: output.output_path, reason: "unreadable", detail: inspectedOutput.read_error || "output exists but could not be read" },
+      ],
+      state_written: false,
+      blocked_until_output_ready: true,
+      next_required_action: "produce_the_step_output_then_retry_complete",
+      retry_command: retryCommand("complete", args),
+      ai_required_actions: [
+        "do not treat this complete as successful; the workflow did not advance",
+        "write the real step output to the recorded path, or re-run complete with a readable --output-path",
+        "retry the same complete command only after the output exists and is readable as a file",
+      ],
+    };
+  }
   state.outputs = state.outputs || [];
   state.outputs.push(output);
   if (session) {
@@ -2145,6 +2221,7 @@ function commandCloseoutCheck(args) {
     };
   }
   const pending = pendingQualityGateSteps(state);
+  const incomplete = incompleteQualityGateSteps(state, new Set(pending));
   const firstPendingStepId = pending[0] || null;
   if (pending.length && args.prepare) {
     const previousStage = state.current_stage;
@@ -2161,8 +2238,9 @@ function commandCloseoutCheck(args) {
         previous_stage: previousStage,
       });
     }
+    normalizeQualityGateTracking(state);
     state.quality_gate_tracking = {
-      ...(state.quality_gate_tracking || {}),
+      ...state.quality_gate_tracking,
       quality_gate_stage: qualityGateStage,
       pending_quality_gates: pending,
       closeout_prepared_at: nowIso(),
@@ -2185,6 +2263,8 @@ function commandCloseoutCheck(args) {
     needs_closeout: pending.length > 0,
     quality_gate_stage: qualityGateStage,
     pending_quality_gates: pending,
+    incomplete_quality_gates: incomplete,
+    quality_gate_recovery_available: incomplete.length > 0,
     next_quality_gate_step: nextStepDef,
     quality_gate_tracking: state.quality_gate_tracking || null,
     available_skills: pending.length ? availableSkills(qualityGateStage, workflowRoot) : [],
@@ -2193,6 +2273,11 @@ function commandCloseoutCheck(args) {
           "continue KFC quality closeout before final user response",
           "use the next_quality_gate_step default skill first",
           "after each quality gate output, run complete with --output-path",
+          ...(incomplete.length
+            ? [
+                "re-run the gates in incomplete_quality_gates: their recorded completions point to missing or unreadable output artifacts (recoverable by producing the real output and completing again)",
+              ]
+            : []),
           "do not create a git commit; hand off to the user after quality closeout",
         ]
       : [],
@@ -2711,6 +2796,9 @@ function commandDoctor(args) {
   }
   if (pendingCloseout.length) {
     recommendedActions.push("run closeout-check and finish pending quality gates before final handoff");
+  }
+  if (after.healthy_workflows.some((item) => item.quality_gate_recovery_available)) {
+    recommendedActions.push("re-run the gates listed under incomplete_quality_gates: their recorded completions point to missing or unreadable outputs");
   }
   return {
     ok: after.stable,
