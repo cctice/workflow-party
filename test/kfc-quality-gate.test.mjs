@@ -10,7 +10,7 @@
 //   T4 注入 0.1.5 同构中毒 state：closeout/doctor 显式标缺失（incomplete_quality_gates），
 //      门回流 pending，closeout-check --prepare 持久化一致修复面
 //   T5 manual-pass/skip-gate 显式用户决策通道不回归（recorded_at 追溯语义不变）
-//   T6 制品级复验：0.1.6 市场 tgz 解包，按同构 fixture 重跑 T1 负例 + T2 对照
+//   T6 制品级复验：0.1.7 市场 tgz 解包，按同构 fixture 重跑 T1 负例 + T2 对照
 // issue #11（KFC 0.1.6 实证，byte-level：改码后旧通过报告原样重登记仍 exit 0 清门）：
 //   T7 A/B/C 弧线：A 真报告登记带 sha256 指纹（R1）→ B 改码后原样重登记旧报告拒
 //      stale_verification_evidence（R2）状态逐字节不变 session 保留 → C 全新报告放行
@@ -18,6 +18,7 @@
 //   T9 未改码期间重交同文件不误伤：同 step 重开会话提交同哈希产物照常放行
 //   T10 stale 拒绝后显式决策豁免不回归 + 0.1.6 既有陈旧证据态在 closeout/doctor 显式
 //      区分（stale_evidence_quality_gates，「报告已登记≠当前代码已验证」）且回流 pending
+//   T11 制品级复验：0.1.7 市场 tgz 解包重跑 issue #11 的 A/B/C 弧线（issue 明确要求实包验证）
 // 被测面 = kfc-flow-router/scripts/kfc.js（complete/closeout-check/doctor/record-user-decision）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -343,9 +344,9 @@ test("T5 manual-pass/skip-gate 显式决策通道不回归：中毒门可被用�
   }
 });
 
-test("T6 制品级复验：0.1.6 市场 tgz 解包重跑 T1 负例 + T2 对照（issue 明确要求实包验证）", () => {
-  const tgz = path.join(root, "plugins", "kfc-plugin", "resources", "kfc-plugin-0.1.6.tgz");
-  assert.ok(fs.existsSync(tgz), "kfc-plugin-0.1.6.tgz 必须随库分发");
+test("T6 制品级复验：0.1.7 市场 tgz 解包重跑 T1 负例 + T2 对照（issue 明确要求实包验证）", () => {
+  const tgz = path.join(root, "plugins", "kfc-plugin", "resources", "kfc-plugin-0.1.7.tgz");
+  assert.ok(fs.existsSync(tgz), "kfc-plugin-0.1.7.tgz 必须随库分发");
   const unpack = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-kfc-issue10-pkg-"));
   try {
     const tar = spawnSync("tar", ["-xzf", tgz, "-C", unpack], { encoding: "utf8" });
@@ -353,7 +354,7 @@ test("T6 制品级复验：0.1.6 市场 tgz 解包重跑 T1 负例 + T2 对照�
     const packagedRouter = path.join(unpack, "package", "skills", "kfc-flow-router", "scripts", "kfc.js");
     assert.ok(fs.existsSync(packagedRouter), "解包后必须能找到 kfc-flow-router/scripts/kfc.js");
     const packagedPluginJson = JSON.parse(fs.readFileSync(path.join(unpack, "package", "plugin.json"), "utf8"));
-    assert.equal(packagedPluginJson.version, "0.1.6", "实包内层版本必须是 0.1.6");
+    assert.equal(packagedPluginJson.version, "0.1.7", "实包内层版本必须是 0.1.7");
 
     // 负例（T1 同构）：缺产物拒 complete
     const negative = makeProject();
@@ -693,5 +694,65 @@ test("T10 stale 拒绝后显式决策豁免不回归 + 0.1.6 既有陈旧证据�
     assert.deepEqual(waived.parsed.quality_gate_tracking.stale_evidence_quality_gates, []);
   } finally {
     fs.rmSync(injected, { recursive: true, force: true });
+  }
+});
+
+test("T11 制品级复验：0.1.7 市场 tgz 解包重跑 issue #11 的 A/B/C 弧线（issue 明确要求实包验证）", () => {
+  const tgz = path.join(root, "plugins", "kfc-plugin", "resources", "kfc-plugin-0.1.7.tgz");
+  assert.ok(fs.existsSync(tgz), "kfc-plugin-0.1.7.tgz 必须随库分发");
+  const unpack = fs.mkdtempSync(path.join(os.tmpdir(), "wfp-kfc-issue11-pkg-"));
+  try {
+    const tar = spawnSync("tar", ["-xzf", tgz, "-C", unpack], { encoding: "utf8" });
+    assert.equal(tar.status, 0, tar.stderr);
+    const packagedRouter = path.join(unpack, "package", "skills", "kfc-flow-router", "scripts", "kfc.js");
+    assert.ok(fs.existsSync(packagedRouter), "解包后必须能找到 kfc-flow-router/scripts/kfc.js");
+    const packagedPluginJson = JSON.parse(fs.readFileSync(path.join(unpack, "package", "plugin.json"), "utf8"));
+    assert.equal(packagedPluginJson.version, "0.1.7", "实包内层版本必须是 0.1.7");
+
+    // issue #11 复现 A/B/C 弧线，全程走市场实包内的 kfc.js：
+    // A 真实通过正对照 → B 改坏代码后复用旧通过报告必须被拒 → C 真修复全新报告放行
+    const project = makeProject();
+    try {
+      setupQualityStage(project, packagedRouter);
+      const continued = jsonRun(project, ["continue"], packagedRouter);
+      assert.equal(continued.run.status, 0, continued.run.stderr);
+      assert.equal(continued.parsed.active_step_session.step_id, "automated_verification");
+      const reportA = path.join(project, "report-A.md");
+      fs.writeFileSync(reportA, "# automated_verification\n\nRevision: A\nCommand: node test.cjs\nExit code: 0\nanswer test passed\n");
+      const a = jsonRun(project, ["complete", "--output-path", reportA, "--purpose", "A actual passing test"], packagedRouter);
+      assert.equal(a.run.status, 0, a.run.stderr);
+      assert.equal(a.parsed.ok, true);
+      const aSha = readState(project).outputs[0].output_sha256;
+      assert.ok(aSha, "实包完成记录必须带 sha256 指纹（R1）");
+      assert.equal(aSha, sha256File(reportA));
+
+      const marked = jsonRun(project, ["mark-code-change", "--source", "hook", "--event", "PostToolUse", "--tool-name", "apply_patch", "--summary", "break the answer"], packagedRouter);
+      assert.equal(marked.run.status, 0, marked.run.stderr);
+      const prepared = jsonRun(project, ["closeout-check", "--prepare"], packagedRouter);
+      assert.equal(prepared.run.status, 0, prepared.run.stderr);
+      assert.equal(prepared.parsed.current_stage, "test-and-selftest");
+      const session = jsonRun(project, ["continue"], packagedRouter);
+      assert.equal(session.parsed.active_step_session.step_id, "automated_verification");
+      const before = fs.readFileSync(statePath(project), "utf8");
+      const b = jsonRun(project, ["complete", "--output-path", reportA, "--purpose", "Reuse unchanged A report"], packagedRouter);
+      assert.equal(b.run.status, 1, "实包重登记旧报告必须非零退出码");
+      assert.equal(b.parsed.ok, false);
+      assert.equal(b.parsed.error, "stale_verification_evidence");
+      assert.equal(b.parsed.output_sha256, aSha);
+      assert.equal(fs.readFileSync(statePath(project), "utf8"), before, "实包拒绝必须状态逐字节不变");
+
+      const reportC = path.join(project, "report-C.md");
+      fs.writeFileSync(reportC, "# automated_verification\n\nRevision: B (fixed)\nCommand: node test.cjs\nExit code: 0\nanswer test passed\n");
+      const c = jsonRun(project, ["complete", "--output-path", reportC, "--purpose", "C actual passing test after fix"], packagedRouter);
+      assert.equal(c.run.status, 0, c.run.stderr);
+      assert.equal(c.parsed.ok, true);
+      const cTracking = readState(project).quality_gate_tracking;
+      assert.deepEqual(cTracking.stale_evidence_quality_gates, []);
+      assert.ok(cTracking.completed_quality_gates.includes("automated_verification"));
+    } finally {
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(unpack, { recursive: true, force: true });
   }
 });

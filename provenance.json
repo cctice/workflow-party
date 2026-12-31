@@ -27,14 +27,14 @@
     },
     {
       "plugin": "kfc-plugin",
-      "version": "0.1.6",
-      "artifact": "plugins/kfc-plugin/resources/kfc-plugin-0.1.6.tgz",
-      "sha256": "sha256:0e23b0c29af2357c8b8c95dfc15459755f69dc70d67f81f370abe54c416a8fce",
+      "version": "0.1.7",
+      "artifact": "plugins/kfc-plugin/resources/kfc-plugin-0.1.7.tgz",
+      "sha256": "sha256:d2eacb1ce68300c2136b3e519dd950dc777aa5a998f2ca4ce2d3feb575af88a7",
       "source": "./plugins/kfc-plugin",
       "sourceRepo": "cctice/workflow-party（本仓内源目录）",
-      "builtFrom": "scripts/rebuild-artifacts.mjs 脚本化重建：源 plugin.json 版本 0.1.6 同步构建（staging 载荷 plugin.json+README.md+skills）",
-      "recordedAt": "2026-12-29",
-      "rebuiltAt": "2026-12-29"
+      "builtFrom": "scripts/rebuild-artifacts.mjs 脚本化重建：源 plugin.json 版本 0.1.7 同步构建（staging 载荷 plugin.json+README.md+skills）",
+      "recordedAt": "2026-12-31",
+      "rebuiltAt": "2026-12-31"
     }
   ]
 }

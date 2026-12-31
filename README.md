@@ -35,7 +35,7 @@ kaleidosphere (product repo, 0.4.2)         workflow-party (this marketplace)
 | Listing | Version | Source | Note |
 | --- | --- | --- | --- |
 | kaleidosphere | 0.4.2 | `./plugins/kaleidosphere` | verified artifact `plugins/kaleidosphere/resources/kaleidosphere-0.4.2.tgz` |
-| kfc-plugin | 0.1.6 | `./plugins/kfc-plugin` | verified artifact `plugins/kfc-plugin/resources/kfc-plugin-0.1.6.tgz` |
+| kfc-plugin | 0.1.7 | `./plugins/kfc-plugin` | verified artifact `plugins/kfc-plugin/resources/kfc-plugin-0.1.7.tgz` |
 | afk | 0.1.0 | `cctice/kaleidosphere` → `plugins/afk/` | bundled-in-kaleidosphere; discovery entry only |
 
 `afk` ships inside kaleidosphere as its built-in workflow engine. This
