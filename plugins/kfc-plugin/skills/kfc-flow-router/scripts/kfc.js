@@ -3,6 +3,7 @@
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
+const crypto = require("crypto");
 const { execFileSync } = require("child_process");
 const {
   kfcStateRoot,
@@ -261,6 +262,7 @@ function workflowSummaryForDoctor(state) {
   const session = activeStepSession(state);
   const pendingQualityGates = pendingQualityGateSteps(state);
   const incompleteQualityGates = incompleteQualityGateSteps(state, new Set(pendingQualityGates));
+  const staleEvidenceQualityGates = staleEvidenceQualityGateSteps(state);
   return {
     workflow_id: state.workflow_id,
     title: state.title,
@@ -278,6 +280,7 @@ function workflowSummaryForDoctor(state) {
     pending_closeout: pendingQualityGates.length > 0,
     pending_quality_gates: pendingQualityGates,
     incomplete_quality_gates: incompleteQualityGates,
+    stale_evidence_quality_gates: staleEvidenceQualityGates,
     quality_gate_recovery_available: incompleteQualityGates.length > 0,
   };
 }
@@ -925,6 +928,21 @@ function suggestedOutputPathFor(workflowRoot, workflowId, stage, stepId, runId) 
   return path.join(artifactDirFor(workflowRoot, workflowId, stage, stepId, runId), `${safePathPart(stepId)}.md`);
 }
 
+// issue #11：产物内容指纹。完成记录从「登记时间+在场可读」升级为「登记时间+在场
+// 可读+内容 sha256」——陈旧证据检测（同 step 旧记录哈希命中）依赖内容级绑定，
+// 不再只看登记时间戳。读取/哈希失败如实返回 null，不伪造指纹。
+function fileSha256(absolutePath) {
+  try {
+    const buffer = fs.readFileSync(absolutePath);
+    return {
+      sha256: crypto.createHash("sha256").update(buffer).digest("hex"),
+      bytes: buffer.length,
+    };
+  } catch (error) {
+    return null;
+  }
+}
+
 function outputInspection(workflowRoot, output) {
   const absolutePath = resolveOutputPath(workflowRoot, output.output_path);
   const result = {
@@ -1155,7 +1173,46 @@ function unverifiedQualityGateStepIds(state, sinceIso = null) {
 
 function incompleteQualityGateSteps(state, pendingSet) {
   const unverified = unverifiedQualityGateStepIds(state, null);
-  return qualityGateStepIds.filter((stepId) => unverified.has(stepId) && pendingSet.has(stepId));
+  const stale = new Set(staleEvidenceQualityGateSteps(state));
+  return qualityGateStepIds.filter((stepId) => (unverified.has(stepId) || stale.has(stepId)) && pendingSet.has(stepId));
+}
+
+// issue #11（KFC 0.1.6 实证）：完成资格=「登记时间晚于改码+文件在场可读」，证据内容
+// 与代码快照零绑定——改码后把上一周期旧通过报告原样重登记 complete 仍 exit 0 清质量
+// 门。complete 入口已按内容指纹拒绝新写入（stale_verification_evidence）；本函数对
+// 既有 state 做同构检测：某质量门本次改码后的最新完成记录，若 sha256 命中改码前
+// （completed_at < last_code_change_at）同 step 任一旧记录 → 该门实为「报告已登记，
+// 当前代码未验证」。无指纹字段的旧记录（0.1.6 及此前写入）无法内容比对，如实跳过。
+function staleEvidenceQualityGateSteps(state) {
+  const tracking = (state && state.quality_gate_tracking) || {};
+  const lastCodeChangeAt = tracking.last_code_change_at || null;
+  if (!lastCodeChangeAt) return [];
+  const latestByStep = new Map();
+  const staleHashesByStep = new Map();
+  for (const output of state.outputs || []) {
+    if (!output || output.stage !== qualityGateStage || !qualityGateStepIds.includes(output.step_id)) continue;
+    if (!output.output_sha256) continue;
+    const stepId = output.step_id;
+    if (!isAtOrAfterIso(output.completed_at, lastCodeChangeAt)) {
+      const hashes = staleHashesByStep.get(stepId) || new Set();
+      hashes.add(output.output_sha256);
+      staleHashesByStep.set(stepId, hashes);
+      continue;
+    }
+    const previous = latestByStep.get(stepId);
+    if (!previous || Date.parse(output.completed_at) >= Date.parse(previous.completed_at)) {
+      latestByStep.set(stepId, output);
+    }
+  }
+  const stale = new Set();
+  for (const [stepId, hashes] of staleHashesByStep) {
+    const latest = latestByStep.get(stepId);
+    if (latest && hashes.has(latest.output_sha256)) stale.add(stepId);
+  }
+  // 显式用户决策（manual-pass/skip-gate，改码后 recorded_at）覆盖的门不进 stale 清单：
+  // 该门状态来自决策而非登记记录（与 incomplete 排除 decided 的 T5 语义一致）。
+  const decided = new Set(currentQualityGateUserDecisions(state).map((decision) => decision.step_id));
+  return qualityGateStepIds.filter((stepId) => stale.has(stepId) && !decided.has(stepId));
 }
 
 function currentQualityGateUserDecisions(state) {
@@ -1177,7 +1234,11 @@ function currentQualityGateUserDecisions(state) {
 function pendingQualityGateSteps(state) {
   const tracking = (state && state.quality_gate_tracking) || {};
   const lastCodeChangeAt = tracking.last_code_change_at || null;
-  const completed = new Set(completedQualityGateStepIds(state, lastCodeChangeAt));
+  // issue #11：最新记录为陈旧证据（sha256 命中改码前旧记录）的门不算完成，回流 pending。
+  const staleSteps = new Set(staleEvidenceQualityGateSteps(state));
+  const completed = new Set(
+    completedQualityGateStepIds(state, lastCodeChangeAt).filter((stepId) => !staleSteps.has(stepId))
+  );
   const decided = new Set(currentQualityGateUserDecisions(state).map((decision) => decision.step_id));
   const notDone = qualityGateStepIds.filter((stepId) => !completed.has(stepId) && !decided.has(stepId));
   const pendingIds = new Set(notDone);
@@ -1193,9 +1254,10 @@ function pendingQualityGateSteps(state) {
     return qualityGateStepIds.filter((stepId) => pendingIds.has(stepId));
   }
   // dev_work_changed:false 的健康态不该凭空开单；但 0.1.5 中毒态（不存在产物的完成
-  // 记录占位 completed、pending 被清零）必须把坏记录降级回流 pending（issue #10）。
+  // 记录占位 completed、pending 被清零）必须把坏记录降级回流 pending（issue #10），
+  // 0.1.7 起陈旧证据记录（旧报告原样重登记）同规格回流（issue #11）。
   const unverified = unverifiedQualityGateStepIds(state, lastCodeChangeAt);
-  return qualityGateStepIds.filter((stepId) => unverified.has(stepId) && pendingIds.has(stepId));
+  return qualityGateStepIds.filter((stepId) => (unverified.has(stepId) || staleSteps.has(stepId)) && pendingIds.has(stepId));
 }
 
 function normalizeQualityGateTracking(state) {
@@ -1215,6 +1277,7 @@ function normalizeQualityGateTracking(state) {
     pending_quality_gates: pending,
     completed_quality_gates: qualityGateStepIds.filter((stepId) => !pending.includes(stepId)),
     incomplete_quality_gates: incompleteQualityGateSteps(state, new Set(pending)),
+    stale_evidence_quality_gates: staleEvidenceQualityGateSteps(state),
     user_decision_quality_gates: currentQualityGateUserDecisions(state),
     updated_at: nowIso(),
   };
@@ -1943,6 +2006,56 @@ function commandComplete(args) {
       ],
     };
   }
+  // issue #11（R1）：完成记录加内容指纹。0.1.6 的完成资格=「登记时间晚于改码+文件
+  // 在场可读」，证据内容与代码快照零绑定——改码后把上一周期旧通过报告原样重登记仍
+  // exit 0 清质量门。此处对每个产物记 output_sha256+output_bytes，为 R2 陈旧证据
+  // 拒绝提供内容级绑定。
+  const digest = fileSha256(absoluteOutputPath);
+  if (digest) {
+    output.output_sha256 = digest.sha256;
+    output.output_bytes = digest.bytes;
+  }
+  // issue #11（R2）：质量门陈旧证据拒绝。提交文件 sha256 命中同 step 任一
+  // completed_at < last_code_change_at 的旧记录 → 该“完成”实为旧报告原样重登记，
+  // 报告已登记≠当前代码已验证。拒绝时状态零变化、session 保留、不推进。正路二选一：
+  // 改码后重跑验证产出新报告，或 record-user-decision（manual-pass/skip-gate）显式
+  // 决策豁免（T5 语义不变）。
+  if (output.stage === qualityGateStage && qualityGateStepIds.includes(output.step_id) && output.output_sha256) {
+    const lastCodeChangeAt = (state.quality_gate_tracking && state.quality_gate_tracking.last_code_change_at) || null;
+    const staleHit = lastCodeChangeAt
+      && (state.outputs || []).some((prior) =>
+        prior
+          && prior.stage === qualityGateStage
+          && prior.step_id === output.step_id
+          && prior.output_sha256 === output.output_sha256
+          && !isAtOrAfterIso(prior.completed_at, lastCodeChangeAt)
+      );
+    if (staleHit) {
+      process.exitCode = 1;
+      return {
+        ok: false,
+        error: "stale_verification_evidence",
+        message: "complete rejected: the submitted report is byte-identical (sha256) to an artifact registered before the last code change; a registered report is not proof that the current code was verified",
+        ...workflowRootInfo(workflowRoot),
+        workflow_id: state.workflow_id,
+        stage: output.stage,
+        step_id: output.step_id,
+        output_path: output.output_path,
+        output_sha256: output.output_sha256,
+        last_code_change_at: lastCodeChangeAt,
+        state_written: false,
+        blocked_until_fresh_evidence: true,
+        next_required_action: "rerun_verification_after_code_change_or_record_user_decision",
+        retry_command: retryCommand("complete", args),
+        ai_required_actions: [
+          "do not treat this complete as successful; the workflow did not advance",
+          "the submitted report content matches (sha256) a pre-code-change registration; registered report != verified current code",
+          "re-run the verification after the code change and complete with the new report",
+          "or record an explicit manual-pass/skip-gate user decision for this gate if the user waives it",
+        ],
+      };
+    }
+  }
   state.outputs = state.outputs || [];
   state.outputs.push(output);
   if (session) {
@@ -2222,6 +2335,7 @@ function commandCloseoutCheck(args) {
   }
   const pending = pendingQualityGateSteps(state);
   const incomplete = incompleteQualityGateSteps(state, new Set(pending));
+  const staleEvidence = staleEvidenceQualityGateSteps(state);
   const firstPendingStepId = pending[0] || null;
   if (pending.length && args.prepare) {
     const previousStage = state.current_stage;
@@ -2264,6 +2378,7 @@ function commandCloseoutCheck(args) {
     quality_gate_stage: qualityGateStage,
     pending_quality_gates: pending,
     incomplete_quality_gates: incomplete,
+    stale_evidence_quality_gates: staleEvidence,
     quality_gate_recovery_available: incomplete.length > 0,
     next_quality_gate_step: nextStepDef,
     quality_gate_tracking: state.quality_gate_tracking || null,
@@ -2276,6 +2391,12 @@ function commandCloseoutCheck(args) {
           ...(incomplete.length
             ? [
                 "re-run the gates in incomplete_quality_gates: their recorded completions point to missing or unreadable output artifacts (recoverable by producing the real output and completing again)",
+              ]
+            : []),
+          ...(staleEvidence.length
+            ? [
+                "treat stale_evidence_quality_gates as NOT verified: their latest registered report is byte-identical (sha256) to an artifact registered before the last code change; registered report != verified current code",
+                "re-run the verification after the code change and complete with the fresh report, or record an explicit manual-pass/skip-gate user decision for those gates",
               ]
             : []),
           "do not create a git commit; hand off to the user after quality closeout",
@@ -2799,6 +2920,10 @@ function commandDoctor(args) {
   }
   if (after.healthy_workflows.some((item) => item.quality_gate_recovery_available)) {
     recommendedActions.push("re-run the gates listed under incomplete_quality_gates: their recorded completions point to missing or unreadable outputs");
+  }
+  // issue #11（R3）：「报告已登记≠当前代码已验证」在 doctor 视角显式区分。
+  if (after.healthy_workflows.some((item) => (item.stale_evidence_quality_gates || []).length)) {
+    recommendedActions.push("re-run the gates listed under stale_evidence_quality_gates: their latest registered report matches (sha256) a pre-code-change artifact, so the current code is not verified by it");
   }
   return {
     ok: after.stable,
